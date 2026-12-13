@@ -1,0 +1,50 @@
+boxrekord
+=========
+
+This project as a whole is distributed under the GNU Lesser General Public
+License, version 2.1 or (at your option) any later version. See LICENSE.
+
+Third-party work included here
+------------------------------
+
+Wine patches (patches/wine/*.patch, patches/wine/upstream/*.patch,
+patches/wine/rbw-usbhcd.c)
+  Patches 0006 to 0011 and rbw-usbhcd.c originate from the rekordbox-wine
+  project by MrNorm (https://github.com/MrNorm/rekordbox-wine), where they are
+  licensed LGPL-2.1-or-later as derivatives of Wine. The copies under
+  patches/wine/upstream/ are the originals; those in patches/wine/ are rebased
+  onto the GE-Proton Wine tree. Wine is copyright its many authors.
+
+patches/wine/splice-usbhcd.py
+  From the rekordbox-wine project by MrNorm, licensed under the MIT License:
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the
+    "Software"), to deal in the Software without restriction, including
+    without limitation the rights to use, copy, modify, merge, publish,
+    distribute, sublicense, and/or sell copies of the Software, and to permit
+    persons to whom the Software is furnished to do so, subject to the
+    following conditions:
+
+    The above copyright notice and this permission notice shall be included
+    in all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+    OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+    MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+    NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+    DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+    OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+    USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+tools/include/onnxruntime_c_api.h, tools/include/dml_provider_factory.h
+  Copyright (c) Microsoft Corporation. Licensed under the MIT License (see the
+  headers of those files).
+
+Trademarks
+----------
+
+rekordbox, Pioneer DJ and DDJ are trademarks of AlphaTheta Corporation. This
+project is not affiliated with, endorsed by or supported by AlphaTheta or
+Pioneer DJ. It contains no rekordbox code or binaries; you must obtain
+rekordbox yourself from its publisher.

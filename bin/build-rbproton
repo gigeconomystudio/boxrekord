@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# build-rbproton: build GE-Proton<ver>-rekordbox, i.e. GE-Proton with the rekordbox Wine patch series
+# (patches/wine/series) overlaid on the x86_64 modules it touches.
+#
+# Usage: build-rbproton [options] [GE-Proton tag]
+#   tag            e.g. GE-Proton11-12. Default: newest installed GE-Proton, or the latest release
+#                  with --download.
+#   --download     fetch the GE-Proton release (sha512-verified) if it isn't installed
+#   --force        rebuild/reinstall even if the installed build already matches
+#   --allow-fuzz   let patches apply with fuzz (for rebasing work only; never for releases)
+#   --check        build and verify, but don't install
+#
+# How: clone the GE-Proton tag, fetch its pinned wine + wine-staging commits, run the WINE section of
+# GE's own protonprep script (so the tree is exactly what GE built), apply our series with zero fuzz,
+# build only the touched dlls out of tree, then hard-link-copy GE-Proton and replace just those files.
+# Refuses to install when a patch doesn't apply or a marker string is missing from a built file.
+#
+# Env: STEAM_DIR, RBPROTON_CACHE (default ~/.cache/rbproton-build), RBPROTON_PATCHES, JOBS.
+set -euo pipefail
+
+HERE="$(dirname "$(readlink -f "$0")")"
+PATCHES="${RBPROTON_PATCHES:-}"
+for d in "$HERE/../patches/wine" "$HERE/../share/boxrekord/patches/wine" /usr/share/boxrekord/patches/wine; do
+  [[ -z "$PATCHES" && -f "$d/series" ]] && PATCHES="$(readlink -f "$d")"
+done
+[[ -f "$PATCHES/series" ]] || { echo "patch series not found (set RBPROTON_PATCHES)" >&2; exit 1; }
+STEAM="${STEAM_DIR:-$HOME/.local/share/Steam}"
+CT="$STEAM/compatibilitytools.d"
+CACHE="${RBPROTON_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/rbproton-build}"
+JOBS="${JOBS:-$(nproc)}"
+GE_REPO=https://github.com/GloriousEggroll/proton-ge-custom
+GIT=(git -c user.name=rbproton -c user.email=rbproton@localhost -c advice.detachedHead=false)
+
+# Built file -> marker that proves our patch is in it (strings -a and UTF-16 both searched).
+MARKERS=(
+  "x86_64-unix/mountmgr.so:RBW-REMOVABLE"
+  "x86_64-windows/mountmgr.sys:RBW-BUSTYPE"
+  "x86_64-windows/mountmgr.sys:WineVolume"
+  "x86_64-windows/mountmgr.sys:RBW-PROTON-PRESENCE"
+  "x86_64-windows/setupapi.dll:PhysicalDeviceObjectName"
+  "x86_64-unix/winealsa.so:sending directly to"
+  "x86_64-unix/wineusb.so:RBW-USBHCD"
+  "x86_64-windows/wineusb.sys:RBW-USBHCD"
+  "x86_64-unix/ntdll.so:RBW-STORAGE-BLOCK"
+)
+
+DOWNLOAD= FORCE= FUZZ=0 CHECK= TAG=
+while (($#)); do
+  case "$1" in
+    --download) DOWNLOAD=1 ;;
+    --force) FORCE=1 ;;
+    --allow-fuzz) FUZZ=2 ;;
+    --check) CHECK=1 ;;
+    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    GE-Proton*) TAG="$1" ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
+die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+mkdir -p "$CACHE/logs" "$CT"
+
+base_dir() { # installed GE-Proton dir for a tag (newer releases add -x86_64)
+  local d; for d in "$CT/$1-x86_64" "$CT/$1"; do [[ -x "$d/proton" ]] && { echo "$d"; return; }; done
+  return 0
+}
+
+# ---------------------------------------------------------------- 1. which GE-Proton
+if [[ -z "$TAG" ]]; then
+  if [[ -n "$DOWNLOAD" ]]; then
+    TAG="$(curl -fsSL https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases/latest \
+           | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])')"
+  else
+    TAG="$(ls -d "$CT"/GE-Proton* 2>/dev/null | grep -v -e '-rekordbox' -e '/\.' | xargs -rn1 basename \
+           | sed 's/-x86_64$//' | sort -uV | tail -1)"
+  fi
+fi
+[[ "$TAG" =~ ^GE-Proton[0-9]+-[0-9]+$ ]] || die "no usable GE-Proton tag ('$TAG'); install GE-Proton or use --download"
+say "GE-Proton tag: $TAG"
+
+BASE="$(base_dir "$TAG")"
+if [[ -z "$BASE" ]]; then
+  [[ -n "$DOWNLOAD" ]] || die "$TAG is not installed in $CT (use --download)"
+  DL="$CACHE/dl"; mkdir -p "$DL"
+  for name in "$TAG-x86_64" "$TAG"; do
+    url="$GE_REPO/releases/download/$TAG/$name.tar.gz"
+    if curl -fsSL -o "$DL/$name.sha512sum" "${url%.tar.gz}.sha512sum"; then
+      say "downloading $name.tar.gz"
+      curl -fL --progress-bar -o "$DL/$name.tar.gz" "$url"
+      (cd "$DL" && sha512sum -c "$name.sha512sum") || die "checksum mismatch for $name.tar.gz"
+      tar -xzf "$DL/$name.tar.gz" -C "$CT"
+      rm -f "$DL/$name.tar.gz"
+      break
+    fi
+  done
+  BASE="$(base_dir "$TAG")"
+  [[ -n "$BASE" ]] || die "download of $TAG failed"
+fi
+OUT="$CT/$TAG-rekordbox"
+
+# Build stamp: GE tag + exact patch content. If the installed build carries the same stamp, we're done.
+STAMP="$( { echo "$TAG fuzz=$FUZZ"; cd "$PATCHES"; grep -v '^#' series | xargs sha256sum; \
+            sha256sum rbw-usbhcd.c splice-usbhcd.py "$HERE/build-rbproton"; } | sha256sum | cut -c1-16)"
+if [[ -z "$FORCE$CHECK" && -f "$OUT/rbproton-build.txt" ]] && grep -q "^stamp: $STAMP$" "$OUT/rbproton-build.txt"; then
+  say "$OUT is already up to date (stamp $STAMP)"; exit 0
+fi
+
+# ---------------------------------------------------------------- 2. source tree as GE built it
+SRC="$CACHE/src/$TAG"
+if [[ ! -f "$SRC/.rbproton-prepared" ]]; then
+  rm -rf "$SRC"; mkdir -p "$CACHE/src"
+  say "cloning $TAG"
+  "${GIT[@]}" clone -q --depth 1 --branch "$TAG" "$GE_REPO" "$SRC"
+  for m in wine wine-staging; do
+    sha="$(git -C "$SRC" ls-tree HEAD "$m" | awk '{print $3}')"
+    url="$(git -C "$SRC" config -f .gitmodules "submodule.$m.url")"
+    [[ -n "$sha" ]] || die "no $m submodule in $TAG"
+    say "fetching $m @ ${sha:0:12}"
+    rm -rf "${SRC:?}/$m"; git init -q "$SRC/$m"
+    git -C "$SRC/$m" remote add origin "$url"
+    git -C "$SRC/$m" fetch -q --depth 1 origin "$sha"
+    "${GIT[@]}" -C "$SRC/$m" checkout -q FETCH_HEAD
+  done
+
+  # Only GE's WINE PATCHING section (plus its helper functions): the rest preps other components.
+  PREP="$SRC/patches/protonprep-valve-staging.sh"
+  [[ -f "$PREP" ]] || die "$TAG has no patches/protonprep-valve-staging.sh; GE changed its layout"
+  grep -q '^### (2) WINE PATCHING ###' "$PREP" && grep -q '^### END WINE PATCHING ###' "$PREP" \
+    || die "can't find the WINE PATCHING section in $PREP"
+  { sed -n '1,/^### (1) PREP SECTION ###/p' "$PREP" | sed '$d'
+    sed -n '/^### (2) WINE PATCHING ###/,/^### END WINE PATCHING ###/p' "$PREP"; } > "$SRC/.rbproton-prep.sh"
+  say "running GE's wine patch prep (log: $CACHE/logs/$TAG-prep.log)"
+  (cd "$SRC" && bash .rbproton-prep.sh) >"$CACHE/logs/$TAG-prep.log" 2>&1 || true
+  rej=$(grep -cE 'FAILED|can.t find file' "$CACHE/logs/$TAG-prep.log" || true)
+  ((rej == 0)) || echo "   note: $rej failed/missing hunks in GE's own prep (GE ships with some; see log)"
+
+  # GE's Makefile .wine-post-source step: generated vulkan headers and spec files.
+  (cd "$SRC/wine" && XDG_CACHE_HOME="$CACHE" dlls/winevulkan/make_vulkan -x vk.xml -X video.xml \
+     && { tools/make_specfiles || true; }) >>"$CACHE/logs/$TAG-prep.log" 2>&1 \
+    || die "make_vulkan failed (see $CACHE/logs/$TAG-prep.log)"
+  find "$SRC/wine" \( -name '*.orig' -o -name '*.rej' \) -delete
+  "${GIT[@]}" -C "$SRC/wine" add -A
+  "${GIT[@]}" -C "$SRC/wine" commit -qm "$TAG prepared tree" --allow-empty
+  "${GIT[@]}" -C "$SRC/wine" tag -f rbproton-base >/dev/null
+  touch "$SRC/.rbproton-prepared"
+fi
+
+# ---------------------------------------------------------------- 3. our patches
+W="$SRC/wine"
+say "applying patch series (fuzz $FUZZ)"
+"${GIT[@]}" -C "$W" reset -q --hard rbproton-base
+"${GIT[@]}" -C "$W" clean -qfd
+failed=()
+while read -r p; do
+  [[ -z "$p" || "$p" == \#* ]] && continue
+  if out="$(patch -d "$W" -p1 -F"$FUZZ" --no-backup-if-mismatch -s < "$PATCHES/$p" 2>&1)"; then
+    printf '   ok    %s\n' "$p"
+  else
+    printf '   FAIL  %s\n%s\n' "$p" "$(sed 's/^/         /' <<<"$out")"; failed+=("$p")
+  fi
+done < "$PATCHES/series"
+((${#failed[@]} == 0)) || die "${#failed[@]} patch(es) don't apply to $TAG: ${failed[*]} (rebase them; --allow-fuzz to inspect)"
+python3 "$PATCHES/splice-usbhcd.py" "$PATCHES/rbw-usbhcd.c" "$W" || die "wineusb HCD splice failed (wineusb.c changed?)"
+find "$W" \( -name '*.orig' -o -name '*.rej' \) -delete
+
+MODULES=($(git -C "$W" status --porcelain | awk '{print $2}' | grep '^dlls/' | cut -d/ -f2 | sort -u))
+say "touched modules: ${MODULES[*]}"
+
+# ---------------------------------------------------------------- 4. build just those modules
+BLD="$CACHE/build/$TAG"
+mkdir -p "$BLD"
+if [[ ! -f "$BLD/Makefile" ]]; then
+  say "configuring (log: $CACHE/logs/$TAG-configure.log)"
+  (cd "$BLD" && "$W/configure" --enable-win64 --disable-tests) >"$CACHE/logs/$TAG-configure.log" 2>&1 \
+    || { tail -20 "$CACHE/logs/$TAG-configure.log"; die "configure failed (needs mingw-w64-gcc and Wine build deps)"; }
+fi
+say "building (log: $CACHE/logs/$TAG-build.log)"
+make -C "$BLD" -j"$JOBS" $(printf 'dlls/%s/all ' "${MODULES[@]}") >"$CACHE/logs/$TAG-build.log" 2>&1 \
+  || { grep -E 'error' "$CACHE/logs/$TAG-build.log" | head -20; die "build failed"; }
+
+# ---------------------------------------------------------------- 5. assemble GE-Proton<ver>-rekordbox
+STAGE="$CT/.$TAG-rekordbox.tmp"
+rm -rf "$STAGE"
+cp -al "$BASE" "$STAGE"
+LIB="$STAGE/files/lib/wine"
+installed=()
+put() { # src dest strip-tool
+  [[ -f "$2" ]] || die "GE-Proton has no $(basename "$2"); layout changed?"
+  rm -f "$2"; install -m755 "$1" "$2"; "$3" --strip-debug "$2"; installed+=("${2#"$LIB"/}")
+}
+for m in "${MODULES[@]}"; do
+  [[ "$m" == *.* ]] && pe="$m" || pe="$m.dll"          # setupapi -> setupapi.dll, mountmgr.sys stays
+  pe="$BLD/dlls/$m/x86_64-windows/$pe"
+  if [[ -f "$pe" ]]; then put "$pe" "$LIB/x86_64-windows/$(basename "$pe")" x86_64-w64-mingw32-strip; fi
+  for so in "$BLD/dlls/$m"/*.so; do
+    if [[ -f "$so" ]]; then put "$so" "$LIB/x86_64-unix/$(basename "$so")" strip; fi
+  done
+done
+
+# Distinct internal + display name, so Steam (if present) sees it as its own tool.
+sed -i -E "0,/^(\s*)\"[^\"]+\"(\s*\/\/ Internal name)/s//\1\"$TAG-rekordbox\"\2/; \
+           s/(\"display_name\"\s*)\"[^\"]*\"/\1\"$TAG-rekordbox\"/" "$STAGE/compatibilitytool.vdf"
+rm -f "$STAGE/compatibilitytool.vdf.orig"
+
+say "verifying markers"
+bad=0
+for e in "${MARKERS[@]}"; do
+  f="$LIB/${e%%:*}" m="${e#*:}"
+  if [[ -f "$f" ]] && { strings -a "$f"; strings -a -el "$f"; } | grep -F -c -- "$m" >/dev/null; then
+    printf '   ok    %-28s %s\n' "${e%%:*}" "$m"
+  else
+    printf '   MISS  %-28s %s\n' "${e%%:*}" "$m"; bad=1
+  fi
+done
+((bad == 0)) || { rm -rf "$STAGE"; die "marker check failed; not installing"; }
+
+{ echo "stamp: $STAMP"
+  echo "base: $(basename "$BASE")"
+  echo "built: $(date -Iseconds)"
+  echo "wine: $(git -C "$W" rev-parse --short rbproton-base) (prepared), $(git -C "$SRC" ls-tree HEAD wine | awk '{print substr($3,1,12)}') (valve)"
+  echo "patches:"; grep -v '^#' "$PATCHES/series" | sed '/^$/d; s/^/  /'
+  echo "replaced:"; printf '  %s\n' "${installed[@]}"
+} > "$STAGE/rbproton-build.txt"
+
+if [[ -n "$CHECK" ]]; then
+  rm -rf "$STAGE"; say "check passed ($TAG, stamp $STAMP); nothing installed"; exit 0
+fi
+
+# ---------------------------------------------------------------- 6. swap in
+if pgrep -f "$OUT/" >/dev/null 2>&1; then
+  echo "rekordbox is running from $OUT; new build left at $STAGE." >&2
+  die "quit rekordbox and re-run to install"
+fi
+if [[ -e "$OUT" ]]; then mv "$OUT" "$OUT.old.$$"; fi
+mv "$STAGE" "$OUT"
+rm -rf "$OUT.old.$$"
+say "installed $OUT"
+sed 's/^/   /' "$OUT/rbproton-build.txt"

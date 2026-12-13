@@ -1,0 +1,137 @@
+From: BOXREKORD
+Subject: [PATCH] ntdll: describe disks opened through their unix device in
+ StorageDeviceProperty
+
+When an application opens a volume such as \\.\G: and Wine can open the
+underlying unix block device (e.g. a USB stick the user has access to through a
+uaccess udev rule), IOCTL_STORAGE_QUERY_PROPERTY is answered by
+cdrom_DeviceIoControl() instead of mountmgr. That path:
+
+ - describes every device as a CD-ROM on an unknown bus, and
+ - sets io->Information, which file_complete_async() then overwrites with sz (0),
+   so callers see success with 0 bytes returned.
+
+rekordbox's EXPORT "Devices" detection reads RemovableMedia and BusType from this
+query (Windows: TRUE / BusTypeUsb for a USB stick). For a non-CD block device,
+build the descriptor from sysfs instead (removable attribute, USB/ATA/SCSI bus
+from the device path, vendor/model strings) and report the size correctly. CD and
+DVD drives keep the old answer, now with the right size.
+
+Marker: RBW-STORAGE-BLOCK
+---
+diff --git i/dlls/ntdll/unix/cdrom.c w/dlls/ntdll/unix/cdrom.c
+index 0836508..5d41610 100644
+--- i/dlls/ntdll/unix/cdrom.c
++++ w/dlls/ntdll/unix/cdrom.c
+@@ -28,6 +28,7 @@
+ #include "config.h"
+ 
+ #include <errno.h>
++#include <limits.h>
+ #include <string.h>
+ #include <stdarg.h>
+ #include <stdio.h>
+@@ -2893,6 +2894,68 @@ static NTSTATUS GetInquiryData(int fd, PSCSI_ADAPTER_BUS_INFO BufferOut, DWORD O
+ #endif
+ }
+ 
++#ifdef linux
++/* RBW-STORAGE-BLOCK: describe a non-CD block device from sysfs. */
++static BOOL sysfs_read( const char *dir, const char *file, char *buf, size_t len )
++{
++    char path[PATH_MAX];
++    ssize_t n;
++    int fd;
++
++    snprintf( path, sizeof(path), "%s/%s", dir, file );
++    if ((fd = open( path, O_RDONLY )) == -1) return FALSE;
++    n = read( fd, buf, len - 1 );
++    close( fd );
++    if (n < 0) return FALSE;
++    while (n && (buf[n - 1] == '\n' || buf[n - 1] == ' ')) n--;
++    buf[n] = 0;
++    return TRUE;
++}
++
++/* Fills buf with a STORAGE_DEVICE_DESCRIPTOR (+ vendor/product strings) for a disk-type
++ * block device; returns its size, or 0 for anything else (CD/DVD drives keep the old path). */
++static ULONG block_device_descriptor( int fd, char *buf, ULONG len )
++{
++    STORAGE_DEVICE_DESCRIPTOR *desc = (STORAGE_DEVICE_DESCRIPTOR *)buf;
++    char link[64], dir[PATH_MAX], val[64], *end;
++    struct stat st;
++    ULONG size = sizeof(*desc);
++
++    if (fstat( fd, &st ) == -1 || !S_ISBLK( st.st_mode )) return 0;
++    snprintf( link, sizeof(link), "/sys/dev/block/%u:%u", major( st.st_rdev ), minor( st.st_rdev ) );
++    if (!realpath( link, dir )) return 0;
++    /* a partition: removable/device attributes live on the parent disk */
++    if (sysfs_read( dir, "partition", val, sizeof(val) ) && (end = strrchr( dir, '/' ))) *end = 0;
++    if (sysfs_read( dir, "device/type", val, sizeof(val) ) && atoi( val ) == 5) return 0; /* TYPE_ROM */
++    if (!strncmp( strrchr( dir, '/' ) + 1, "sr", 2 )) return 0;
++
++    memset( buf, 0, len );
++    desc->Version = sizeof(*desc);
++    desc->DeviceType = FILE_DEVICE_DISK;
++    desc->RemovableMedia = sysfs_read( dir, "removable", val, sizeof(val) ) && val[0] == '1';
++    if (strstr( dir, "/usb" )) desc->BusType = BusTypeUsb;
++    else if (strstr( dir, "/ata" )) desc->BusType = BusTypeAta;
++    else desc->BusType = BusTypeScsi;
++    if (desc->BusType == BusTypeUsb) desc->RemovableMedia = TRUE; /* as Windows reports USB sticks */
++
++    if (sysfs_read( dir, "device/vendor", val, sizeof(val) ) && val[0] && size + strlen( val ) + 1 <= len)
++    {
++        desc->VendorIdOffset = size;
++        strcpy( buf + size, val );
++        size += strlen( val ) + 1;
++    }
++    if (sysfs_read( dir, "device/model", val, sizeof(val) ) && val[0] && size + strlen( val ) + 1 <= len)
++    {
++        desc->ProductIdOffset = size;
++        strcpy( buf + size, val );
++        size += strlen( val ) + 1;
++    }
++    desc->Size = size;
++    TRACE( "RBW-STORAGE-BLOCK %s -> removable %u bus %u\n", dir, desc->RemovableMedia, desc->BusType );
++    return size;
++}
++#endif
++
+ /******************************************************************
+  *		cdrom_DeviceIoControl
+  */
+@@ -3229,9 +3292,32 @@ NTSTATUS cdrom_DeviceIoControl( HANDLE device, HANDLE event, PIO_APC_ROUTINE apc
+         {
+             STORAGE_DEVICE_DESCRIPTOR descriptor = { .Version = sizeof(descriptor), .Size = sizeof(descriptor),
+                                                      .DeviceType = FILE_DEVICE_CD_ROM, .RemovableMedia = TRUE };
++            if (!out_buffer || out_size < sizeof(STORAGE_DESCRIPTOR_HEADER))
++            {
++                status = STATUS_INVALID_PARAMETER;
++                break;
++            }
++#ifdef linux
++            {
++                /* RBW-STORAGE-BLOCK: a disk opened through its unix device (e.g. a USB
++                 * stick the user can read) used to be described as a CD-ROM on an
++                 * unknown bus; Windows reports a removable disk on BusTypeUsb. */
++                char buf[sizeof(STORAGE_DEVICE_DESCRIPTOR) + 2 * 64];
++                ULONG size = block_device_descriptor( fd, buf, sizeof(buf) );
++
++                if (size)
++                {
++                    sz = min( size, out_size );
++                    memcpy( out_buffer, buf, sz );
++                    status = STATUS_SUCCESS;
++                    break;
++                }
++            }
++#endif
+             FIXME("Faking StorageDeviceProperty data\n");
+-            io->Information = min(sizeof(descriptor), out_size);
+-            memcpy(out_buffer, &descriptor, io->Information);
++            /* sz, not io->Information: file_complete_async() reports sz */
++            sz = min(sizeof(descriptor), out_size);
++            memcpy(out_buffer, &descriptor, sz);
+             status = STATUS_SUCCESS;
+             break;
+         }

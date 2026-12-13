@@ -1,0 +1,6 @@
+# Pioneer DJ / AlphaTheta controllers (USB vendor 2b73): let the logged-in user
+# open the HID interface. rekordbox finds controllers through the Windows HID
+# stack, which Wine/Proton (winebus) builds from /dev/hidraw*; those nodes are
+# root-only by default, so without this rekordbox never sees the controller.
+# Must sort before 73-seat-late.rules, which applies the uaccess tag.
+KERNEL=="hidraw*", ATTRS{idVendor}=="2b73", MODE="0660", GROUP="audio", TAG+="uaccess"

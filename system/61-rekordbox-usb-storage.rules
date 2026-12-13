@@ -1,0 +1,5 @@
+# Let the logged-in user read USB storage partitions directly, so Wine can read
+# the FAT/exFAT boot sector and report the real volume serial and filesystem to
+# rekordbox (it identifies export USBs by serial). Same uaccess mechanism udisks
+# and the 60-pioneer-dj.rules hidraw rule use: only the active local session gets it.
+SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{ID_BUS}=="usb", TAG+="uaccess"

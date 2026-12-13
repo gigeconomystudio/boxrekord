@@ -1,0 +1,81 @@
+# boxrekord
+
+Run the Windows build of rekordbox 7 under a patched GE-Proton, without the Steam client.
+
+> **Work in progress.** This is pre-release: there is no v1 yet. The library, playback and USB export
+> drives work; DJ controller support is still being built. **DDJ-FLX10 support does not work yet**,
+> and v1 will wait for it.
+
+## What works
+
+Tested with rekordbox 7.2.20 on GE-Proton11-12:
+
+- Launch, sign-in, in-prefix self-updates, and the library.
+- USB export drives: detected as removable FAT32 volumes with their real serial, and playable.
+- DirectML (ONNX Runtime) on NVIDIA and Intel GPUs.
+- Recovery from a dialog stranded off-screen after a monitor drops out (`rekordbox --unjam`, run
+  automatically by a watcher).
+- Auto-dismissing the startup news popup.
+
+## Known gaps
+
+- **DDJ-FLX10:** not working yet (MIDI authentication, USB host-controller validation, jog screens).
+- **DDJ-FLX4:** untested on the current build.
+- Patches 0002, 0003 and 0005 are not yet rebased onto the GE-Proton tree.
+- One idle thread busy-waits in DXVK's `WaitForVBlank` (harmless, but costs power).
+- STEMS is untested.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `bin/rekordbox` | Launcher. Picks the newest patched GE-Proton and the newest installed rekordbox. `--install X.exe` runs an installer, `--run CMD` runs a command in the prefix, `--unjam` recovers off-screen dialogs. |
+| `bin/build-rbproton` | Builds `GE-Proton<ver>-rekordbox` from a GE-Proton release plus `patches/wine`, then verifies the patches landed. |
+| `bin/rekordbox-unjam-watch` | Watcher started by the launcher: runs `--unjam` when a monitor is added or removed. |
+| `bin/rekordbox-dismiss-news` | Closes the startup news popup. |
+| `patches/wine/` | The Wine patch series (`series`), rebased to apply with zero fuzz. Originals are in `upstream/`. |
+| `system/` | udev rules and a modprobe config, installed as root by `system/install.sh`. |
+| `desktop/` | Desktop menu entry. |
+| `tools/` | Windows-side diagnostics (USB drive detection, ML runtime, window list). Build with MinGW. |
+| `docs/NOTES.md` | Everything learned so far: causes, measurements and fixes. |
+
+## Quick start
+
+1. Install GE-Proton into `~/.local/share/Steam/compatibilitytools.d/` and the Wine build dependencies.
+2. Build the patched Proton:
+   ```bash
+   bin/build-rbproton --download
+   ```
+3. Install the udev rules and modprobe config (as root):
+   ```bash
+   sudo sh system/install.sh
+   ```
+4. Put `bin/rekordbox` on your `PATH` (for example a symlink in `~/.local/bin`), then run the
+   rekordbox installer you downloaded from its publisher:
+   ```bash
+   rekordbox --install ~/Downloads/Install_rekordbox_x64.exe
+   ```
+5. Start it with `rekordbox`.
+
+**Never let rekordbox update controller firmware through this setup.** The launcher disables the
+firmware update service on every launch; decline any update prompt you still see.
+
+## Building the diagnostic tools
+
+```bash
+x86_64-w64-mingw32-gcc -O2 -o tools/rbdevcheck.exe tools/rbdevcheck.c -lsetupapi
+```
+
+The other tools build the same way; `rbmlcheck.c` uses the headers in `tools/include`.
+
+## Credits
+
+Several Wine patches and the USB host-controller work build on
+[rekordbox-wine](https://github.com/MrNorm/rekordbox-wine) by MrNorm. See `NOTICE`.
+
+## License
+
+LGPL-2.1-or-later, matching Wine. See `LICENSE` and `NOTICE` for third-party parts.
+
+rekordbox is a trademark of AlphaTheta Corporation. This project is not affiliated with or endorsed by
+AlphaTheta or Pioneer DJ, and contains no rekordbox code or binaries.
