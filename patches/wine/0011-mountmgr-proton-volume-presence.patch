@@ -1,0 +1,87 @@
+diff --git c/dlls/mountmgr.sys/device.c i/dlls/mountmgr.sys/device.c
+index 9bf72fc..da693a7 100644
+--- c/dlls/mountmgr.sys/device.c
++++ i/dlls/mountmgr.sys/device.c
+@@ -975,11 +975,74 @@ static void rbw_volume_devnode_path( WCHAR *path, size_t len, int letter )
+               (WCHAR)('A' + letter) );
+ }
+ 
++/* RBW-PROTON-PRESENCE ------------------------------------------------------
++ *
++ * Proton's setupapi does not use the devnode's own Control\Linked value for
++ * DIGCF_PRESENT. It treats a device instance as present only when some device
++ * interface under Control\DeviceClasses names it as its DeviceInstance and that
++ * interface's "#\Control\Linked" is set (is_device_instance_linked()). The
++ * volume devnodes above therefore enumerated as absent under Proton, and
++ * rekordbox's Devices list stayed empty.
++ *
++ * Publish one interface per removable volume under a private interface class
++ * that no application asks for, so the only effect is to mark the instance
++ * present. Using GUID_DEVINTERFACE_VOLUME instead would hand applications a
++ * \\?\ path that nothing answers to.
++ */
++#define RBW_PRESENCE_CLASS L"{6f1b7d2e-4c3a-4e8b-9a51-2d0c7e9f4b11}"
++
++static void rbw_presence_iface_path( WCHAR *path, size_t len, int letter )
++{
++    swprintf( path, len, L"SYSTEM\\CurrentControlSet\\Control\\DeviceClasses\\" RBW_PRESENCE_CLASS
++              L"\\##?#STORAGE#Volume#WineVolume%c#" RBW_PRESENCE_CLASS, (WCHAR)('A' + letter) );
++}
++
++static void rbw_delete_presence_iface( int letter )
++{
++    WCHAR path[256], sub[300];
++
++    rbw_presence_iface_path( path, ARRAY_SIZE(path), letter );
++    swprintf( sub, ARRAY_SIZE(sub), L"%s\\#\\Control", path );
++    RegDeleteKeyW( HKEY_LOCAL_MACHINE, sub );
++    swprintf( sub, ARRAY_SIZE(sub), L"%s\\#", path );
++    RegDeleteKeyW( HKEY_LOCAL_MACHINE, sub );
++    RegDeleteKeyW( HKEY_LOCAL_MACHINE, path );
++}
++
++static void rbw_set_presence_iface( int letter )
++{
++    WCHAR path[256], inst[64], link[160];
++    HKEY key, hash, control;
++    DWORD dw = 1;
++
++    rbw_presence_iface_path( path, ARRAY_SIZE(path), letter );
++    if (RegCreateKeyExW( HKEY_LOCAL_MACHINE, path, 0, NULL, REG_OPTION_VOLATILE,
++                         KEY_ALL_ACCESS, NULL, &key, NULL ))
++        return;
++    swprintf( inst, ARRAY_SIZE(inst), L"STORAGE\\Volume\\WineVolume%c", (WCHAR)('A' + letter) );
++    RegSetValueExW( key, L"DeviceInstance", 0, REG_SZ, (const BYTE *)inst, (lstrlenW( inst ) + 1) * sizeof(WCHAR) );
++    if (!RegCreateKeyExW( key, L"#", 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS, NULL, &hash, NULL ))
++    {
++        swprintf( link, ARRAY_SIZE(link), L"\\\\?\\STORAGE#Volume#WineVolume%c#" RBW_PRESENCE_CLASS,
++                  (WCHAR)('A' + letter) );
++        RegSetValueExW( hash, L"SymbolicLink", 0, REG_SZ, (const BYTE *)link, (lstrlenW( link ) + 1) * sizeof(WCHAR) );
++        if (!RegCreateKeyExW( hash, L"Control", 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS, NULL, &control, NULL ))
++        {
++            RegSetValueExW( control, L"Linked", 0, REG_DWORD, (const BYTE *)&dw, sizeof(dw) );
++            RegCloseKey( control );
++        }
++        RegCloseKey( hash );
++    }
++    RegCloseKey( key );
++    TRACE( "RBW-PROTON-PRESENCE %c: published\n", 'A' + letter );
++}
++
+ static void rbw_delete_volume_devnode( int letter )
+ {
+     WCHAR path[160], sub[192];
+ 
+     if (letter < 0 || letter >= MAX_DOS_DRIVES) return;
++    rbw_delete_presence_iface( letter );   /* RBW-PROTON-PRESENCE */
+     rbw_volume_devnode_path( path, ARRAY_SIZE(path), letter );
+     swprintf( sub, ARRAY_SIZE(sub), L"%s\\Control", path );
+     RegDeleteKeyW( HKEY_LOCAL_MACHINE, sub );
+@@ -1046,6 +1109,7 @@ static void rbw_set_volume_devnode( struct dos_drive *drive )
+         RegCloseKey( control );
+     }
+     RegCloseKey( key );
++    rbw_set_presence_iface( drive->drive );   /* RBW-PROTON-PRESENCE */
+ 
+     TRACE( "RBW-VOLNODE %c: -> %s\n", 'A' + drive->drive, debugstr_w(pdo) );
+ }

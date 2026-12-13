@@ -1,0 +1,278 @@
+# Development notes: rekordbox under a patched GE-Proton
+
+## Goal
+
+Run the Windows build of rekordbox 7 on Omarchy with full functionality:
+library, playback, USB export, and **every controller/player rekordbox supports**
+(starting with the DDJ-FLX4 and DDJ-FLX10 we own). It must survive rekordbox
+self-updates and GE-Proton updates without manual work.
+
+## Current state (2026-11-22)
+
+Working:
+- rekordbox 7.2.20 runs under GE-Proton11-11 called directly (`proton run`, no Steam client).
+- Sign-in, self-update (7.2.19 → 7.2.20 in-prefix), empty library created, main window usable.
+- Launcher picks newest GE-Proton and newest installed rekordbox automatically.
+
+- **Patched GE-Proton built** (`GE-Proton11-11-rekordbox` in `compatibilitytools.d`, hard-linked copy of
+  GE-Proton11-11 + our rebuilt modules); launcher prefers it. With it, Wine reports the USB stick as
+  REMOVABLE / FAT32 / real serial and publishes volume devnodes (2026-11-22).
+
+Not working yet / untested:
+- USB export drives: **detected and playing** (2026-11-22) after patch 0011. Proton's setupapi only counts a
+  device instance as present if a linked device interface under Control\DeviceClasses names it
+  (`is_device_instance_linked`), so 0009's devnodes were invisible until 0011 published one per volume
+  (private interface class, so no app is handed an unopenable `\\?\` path).
+- `IOCTL_STORAGE_QUERY_PROPERTY` on the stick's volume: FIXED 2026-11-22 by patch 0012 (ntdll). With the
+  uaccess rule Wine opens the raw `/dev/sdX` (dosdevices `k::`) and ntdll's `cdrom_DeviceIoControl` answers
+  instead of mountmgr: it faked a CD-ROM on an unknown bus and lost the size (`io->Information` overwritten
+  by `file_complete_async(.., sz=0)`). 0012 builds the descriptor from sysfs for non-CD block devices
+  (removable, BusTypeUsb/Ata/Scsi, vendor/model). rbdevcheck now: `removable=1 bus=Usb(7) ret=60`.
+- Stale drive letters: sticks unplugged while no Wine session runs keep their dosdevices links, and
+  mountmgr turns them into phantom removable volumes at the next start (seen: G/H/I/J, the same stick
+  twice). The launcher now prunes letters whose raw device is gone or whose mount dir isn't mounted,
+  before launch and only when rekordbox isn't running. Empty card-reader slots (D/E/F) stay, as on Windows.
+- `tools/rbdevcheck.c`: Windows-side diagnostic doing rekordbox's detection steps (drive type, FS, serial,
+  storage query, GUID_DEVCLASS_VOLUME enumeration + PDO names). Use in automated tests.
+- Track playback speed/audio through PipeWire: untested.
+- FLX4 / FLX10 detection: untested (expected to need patches, see below). Rebuild with
+  `bin/build-rbproton --force` first: the hand build lacked the wineusb PE half (see Build).
+- "Freeze" (picture stuck, clicks ignored): SOLVED 2026-11-22, see "Frozen window" below. Auto-recovered
+  by `bin/rekordbox-unjam-watch`; manual `rekordbox --unjam`.
+- One high-priority thread at ~60-80% CPU while idle: JUCE's vblank thread in DXVK's busy-waiting
+  `WaitForVBlank` (see below). Harmless but costs power; not fixed.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `bin/rekordbox` | Launcher (symlinked to `~/.local/bin/rekordbox`). `--install X.exe`, `--run CMD` (uses `runinprefix`, doesn't wait for rekordbox), `--unjam` (rbwincheck --fix). Disables FwUpdateManager on every launch. |
+| `bin/rekordbox-unjam-watch` | Sidecar started by the launcher: after Hyprland monitor add/remove, runs `rekordbox --unjam`. Log: `~/.local/state/rekordbox-proton/unjam.log`. |
+| `tools/rbwincheck.exe` | Lists top-level windows as Win32 sees them (visible/enabled/modal, rect vs virtual screen); `--fix` moves visible off-screen rekordbox windows back. Works while rekordbox runs. |
+| `desktop/rekordbox-proton.desktop` | Menu entry (symlinked into `~/.local/share/applications`). |
+| `system/` | Root-owned files, installed with `pkexec sh system/install.sh`. |
+| `~/.local/share/rekordbox-proton` | Wine prefix (`STEAM_COMPAT_DATA_PATH`). Library: `pfx/drive_c/users/steamuser/AppData/Roaming/Pioneer/rekordbox/`. |
+| `~/.local/state/rekordbox-proton/run-*.log` | Launcher logs (last 5 kept). |
+| `~/.config/hypr/hyprland.lua` | rekordbox window rules (class `steam_app_0`). |
+
+## What we learned
+
+### Launching
+- `proton run` needs `STEAM_COMPAT_DATA_PATH`, `STEAM_COMPAT_CLIENT_INSTALL_PATH`, `SteamAppId=0`, `SteamGameId=0`.
+- Window class comes from `SteamAppId` → `steam_app_0` (SteamGameId doesn't change it).
+- `proton run` blocks until the whole Wine session ends; use `runinprefix` for side commands.
+- The patched-Wine package (MrNorm/rekordbox-wine, Wine 11.18) crashed rekordbox 7.2.19 ~5 s after start
+  (their issue #10); removed in favour of GE-Proton.
+
+### "Unable to open the database file" / 0-byte master.db / "Preparing..." hang: SOLVED
+- `master.db` is created and owned by **rekordboxAgent** (Electron app in
+  `rekordbox <ver>/rekordboxAgent-win32-x64/`), launched by rekordbox with `--db-path` and `--dp`.
+- VS Code (and Claude Code inside it) exports `ELECTRON_RUN_AS_NODE=1`. Inherited through Proton, it
+  turned rekordboxAgent into plain Node, which exited at once → no DB.
+- Fix: launcher `unset`s `ELECTRON_RUN_AS_NODE ELECTRON_NO_ATTACH_CONSOLE ELECTRON_OZONE_PLATFORM_HINT`.
+- Agent log: `AppData/Roaming/Pioneer/rekordboxAgent/log.log`.
+
+### Input / windows under Hyprland: SOLVED
+- Dialogs ignored clicks / cursor got stuck: Wine bouncing focus to owner window, JUCE drop-shadow popups
+  becoming separate floating windows over dialogs, GE-Proton's Xalia crashing.
+- Fixes: prefix registry `HKCU\Software\Wine\X11 Driver` `UseTakeFocus=N`, `GrabPointer=N`,
+  `GrabFullscreen=N`; `PROTON_USE_XALIA=0`; Hyprland rules: `focus_on_activate=false` for `steam_app_0`,
+  and `no_follow_mouse/no_initial_focus/no decorations` for untitled floating `steam_app_0` windows.
+- Dialogs sometimes open off-screen (negative coords). Move with
+  `hyprctl dispatch 'hl.dsp.window.move({ x = .., y = .., window = "address:0x.." })'`.
+- Upstream fix for the shadow popups is patch 0005 (winex11: don't hand popups to the WM).
+
+### Frozen window (picture stuck, clicks do nothing): SOLVED 2026-11-22
+- Cause: a modal dialog (that time: Preferences) whose Win32 rect lay entirely outside Wine's virtual
+  screen. winex11 never maps such a window (`get_desired_wm_state()` in `winex11.drv/window.c` returns
+  `WithdrawnState` when `is_window_rect_mapped()` fails), so X/Hyprland never sees it, but Win32 has it
+  visible + modal → main window disabled → no input, nothing changes on screen. Process healthy.
+- How a dialog gets there: when a monitor drops out (G8 HDMI FRL failure on screen wake: kernel
+  "HDMI FRL link training failed", Hyprland FALLBACK output), Hyprland moves windows keeping their
+  monitor-relative offset. Measured with notepad on a headless output: after removal it sat at
+  (-1072,-523) on a hidden workspace. A smaller dialog at such an offset is fully off-screen.
+- Proof: the live jam cleared when a headless output was added (virtual screen grew to cover the dialog,
+  Wine mapped it, Hyprland showed it on the active workspace). A test window created at x=6000 was
+  Win32-visible but never mapped; `rbwincheck --fix` moved it and Hyprland mapped it at once.
+- Fix: `bin/rekordbox-unjam-watch` (launcher sidecar) runs `rekordbox --unjam` 4 s after the last
+  monitoradded/monitorremoved event (verified: fired 13 s after a headless add/remove). Manual: run
+  `rekordbox --unjam`. Proper upstream fix would be in winex11 (map visible windows off the virtual
+  screen except the -32000 minimized parking spot), not done.
+- Not the cause: JUCE/DXVK vblank. JUCE 8 repaints only from a per-monitor `VBlankThread`
+  (`IDXGIOutput::WaitForVBlank`); DXVK's version is a sleep to the next estimated vblank that busy-waits
+  the last `4*granularity + period/6` (util_sleep.cpp). That thread (nice -10, sleeping in
+  `poll_schedule_timeout` = Wine's select-based NtDelayExecution) is the constant ~60-80% CPU. The UI
+  kept repainting throughout (clock region changed between grim captures).
+- Debug tip: `grim -T <hyprctl stableId>` captures a window on a hidden workspace.
+
+### USB export drives: ROOT CAUSE KNOWN, fix pending
+rekordbox's EXPORT "Devices" list finds sticks like Windows does:
+1. `GetDriveType() == DRIVE_REMOVABLE`
+2. `IOCTL_STORAGE_QUERY_PROPERTY` → `RemovableMedia=TRUE`, `BusType=BusTypeUsb`
+3. `SetupDiGetClassDevs(GUID_DEVCLASS_VOLUME)` → `SPDRP_PHYSICAL_DEVICE_OBJECT_NAME`, matched against
+   `QueryDosDeviceW("G:")`.
+
+Stock Wine/Proton fails all three:
+- mountmgr's udisks2 path leaves a USB stick as `DEVICE_UNKNOWN` (MediaCompatibility is empty) → reported FIXED.
+- StorageDeviceProperty is hard-coded "fixed SCSI disk".
+- No volume devnodes in `HKLM\SYSTEM\CurrentControlSet\Enum`, and setupapi can't read SPDRP_PHYSICAL_DEVICE_OBJECT_NAME at all.
+
+Tried, not enough on its own:
+- `system/61-rekordbox-usb-storage.rules` (uaccess on USB partitions): **keep it**. It lets Wine read the
+  boot sector, so FS shows FAT32 and the real volume serial (was NTFS / 00000000).
+- Disabling Wine's udisks (`DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent`) + `HKLM\Software\Wine\Drives`
+  `g:=floppy` → GetDriveType = REMOVABLE, but Devices still empty (steps 2 and 3 still fail).
+  This was a test only; it's not in the launcher (it would lose hot-plug).
+
+Fix = patches 0006, 0007, 0008, 0009 from MrNorm/rekordbox-wine (`upstream/patches/`), which document
+exactly this with measurements on rekordbox 7.2.18.
+
+### Wine/Proton versions
+- GE-Proton11-11 reports **wine-staging 11.0** (+ Proton patches).
+- The rekordbox-wine series targets upstream Wine **11.16 / 11.18**. Known renames between 11.15 and 11.16
+  that the patches use as context: `device->serial`→`disk_serial`, `harddisk_driver`→`disk_driver`,
+  `set_volume_info(.. device ..)`→`unix_device`. So the series needs **backporting to 11.0 context**
+  for GE-Proton.
+
+## Plan
+
+### 1. Patched GE-Proton overlay ("rbproton")
+Don't rebuild all of Proton. Do what rekordbox-wine's `bin/build-patched-dlls.sh` does, but against
+GE-Proton's Wine source:
+1. Fetch the exact Wine source GE-Proton11-11 was built from (GE-Proton repo tag → wine submodule +
+   protonprep patches).
+2. Apply our patch series (rebased to that tree), configure (`--enable-win64`, mingw cross), build only
+   the touched modules.
+3. Copy GE-Proton to `compatibilitytools.d/GE-Proton<ver>-rekordbox`, overlay the built PE/unix modules,
+   verify marker strings (`RBW-*`) are present in what's installed.
+4. Launcher prefers the `-rekordbox` build when it exists.
+5. Script it (`bin/build-rbproton`) so a new GE-Proton release is one command; refuse to install if any
+   patch fails to apply or any marker is missing.
+
+Modules and why:
+
+| Patch | Module | Fixes |
+|---|---|---|
+| 0001 | dxgi | WaitForVBlank (JUCE 8 paint freeze; may already be OK in Proton/DXVK, verify) |
+| 0002 | mmdevapi | event-driven exclusive-mode WASAPI |
+| 0003 | winealsa | exclusive-mode audio |
+| 0004 | winealsa | MIDI SysEx split → controller authentication (DDJ-400 measured) |
+| 0005 | winex11 | menus/drop-shadow popups not given to the WM |
+| 0006 | mountmgr (dbus) | removable stick → DRIVE_REMOVABLE |
+| 0007 | mountmgr | honest RemovableMedia/BusType |
+| 0008 | setupapi | SPDRP_PHYSICAL_DEVICE_OBJECT_NAME readable |
+| 0009 | mountmgr | GUID_DEVCLASS_VOLUME devnodes for removable drives |
+| 0010 | wineusb | `\\.\HCDn` host-controller devices; without them rekordbox rejects the controller and never opens MIDI |
+| 0011 | mountmgr | Proton: publish a volume interface so setupapi counts the devnode as present |
+| 0012 | ntdll (unix) | StorageDeviceProperty for disks opened via their unix device (USB stick: removable, BusTypeUsb, real size) |
+
+Note: GE-Proton may use winepulse rather than winealsa for audio by default; check which driver the prefix
+uses before deciding where the exclusive-mode patches matter.
+
+### 2. Support every rekordbox-supported device
+rekordbox talks to hardware through four channels. Each has to work under Wine:
+
+| Channel | Used for | Linux side | Wine side |
+|---|---|---|---|
+| MIDI (incl. SysEx) | controls, LEDs, **hardware unlock/auth** | snd-usb-audio / ALSA seq | winealsa MIDI + 0004, wineusb HCD 0010 |
+| USB audio | controller's sound card (master/headphones) | snd-usb-audio (class-compliant devices only) | WASAPI → winealsa/winepulse (+0002/0003 for exclusive) |
+| HID | jog displays, some newer units (FLX10 screens, CDJ HID mode) | hidraw via `60-pioneer-dj.rules` (uaccess, vendor 2b73; **add 08e4 for older Pioneer**) | winebus hidraw backend |
+| Network (Pro DJ Link) | CDJ/XDJ players, DJM mixers, Link Export | normal LAN; firewall/NordVPN may block UDP broadcast 50000-50002 | winsock (should just work) |
+
+Test matrix to build out (owned hardware first, then by request/borrowed):
+- DDJ-FLX4: MIDI + class-compliant audio. Owned.
+- DDJ-FLX10: MIDI + audio + HID (jog screens). Owned.
+- Other DDJ (200/400/800/1000/FLX2/FLX6/REV/GRV etc.), XDJ standalones in controller mode, DJM mixers
+  (DVS needs the mixer's audio interface), CDJ/XDJ via Pro DJ Link and USB HID.
+- Devices whose Windows audio needs Pioneer's ASIO driver: those only work if Linux snd-usb-audio
+  supports them class-compliantly. Record per device.
+- Third-party controllers rekordbox supports (some Numark/Rane etc.): MIDI-only path, should follow FLX4.
+
+Per device record: detected? auth/unlock OK? audio out/in? latency? LEDs/displays? Note in `docs/devices.md`.
+
+### 3. Remaining checks
+- Playback speed/pitch correct, audio routing via PipeWire.
+- Import + play from USB once Devices works; Export to USB (writes `PIONEER/rekordbox/exportLibrary.db`).
+- NordVPN: rule out first if online features fail; LAN Discovery is on (needed for Pro DJ Link).
+- Memlock/realtime limits for low latency (check `ulimit -l`, rtkit).
+
+### Build: `bin/build-rbproton [--download] [--force] [--check] [GE-Proton tag]` (scripted 2026-11-22)
+One command per GE-Proton release. Cache in `~/.cache/rbproton-build/{src,build,logs}/<tag>`.
+1. Clone the GE tag (depth 1); fetch the pinned `wine` / `wine-staging` commits (`git ls-tree HEAD wine`).
+2. Run only GE's WINE PATCHING section of `patches/protonprep-valve-staging.sh` (cut by its `### (2) WINE
+   PATCHING ###` / `### END WINE PATCHING ###` markers), then GE's `.wine-post-source` step
+   (`make_vulkan -x vk.xml -X video.xml`, `tools/make_specfiles`). Commit + tag `rbproton-base`.
+3. `patches/wine/series` applied with **zero fuzz** (fails the build otherwise), then
+   `splice-usbhcd.py rbw-usbhcd.c` (the PE half of 0010, spliced into `wineusb.c`).
+4. Out-of-tree `configure --enable-win64 --disable-tests`, `make dlls/<touched>/all` (modules derived from
+   what the patches touched).
+5. `cp -al` GE-Proton to a temp dir, replace only the rebuilt x86_64 PE + unix files (stripped), rename the
+   tool in `compatibilitytool.vdf`, verify marker strings, write `rbproton-build.txt` (stamp = tag + patch
+   hashes; rerun is a no-op when unchanged), then swap into `GE-Proton<ver>-rekordbox`. Refuses while
+   rekordbox runs from it.
+Patches in `patches/wine/` are refreshed against the GE tree (zero fuzz); MrNorm's originals (Wine 11.16+
+context) are kept in `patches/wine/upstream/`. 0002/0003/0005 still need rebasing (commented in `series`).
+
+**0010 is two halves.** The patch is only the unix side (`wineusb.so`); the PE side (`\\.\HCDn` device
+objects + hub IOCTLs) is `rbw-usbhcd.c`, spliced in by MrNorm's `bin/splice-usbhcd.py`. The first hand build
+(GE-Proton11-11-rekordbox before rebuild) skipped the splice, so controllers would have been rejected.
+Needs: `mingw-w64-gcc` + Wine build deps (it's a normal Wine configure).
+
+### 5. Release pipeline (goal: new rekordbox release → tested build within a day)
+- Clean install on fresh Omarchy: one package, one command (`rekordbox-setup`) for the per-user parts
+  (prefix, Hyprland rules, download/run the installer the user provides or fetches from Pioneer).
+- Watchers: GE-Proton releases (GitHub API) and rekordbox releases (Pioneer release notes / updater feed).
+- On a new GE-Proton: rebuild rbproton (pinned tag), patches must apply with zero fuzz, markers verified.
+- On a new rekordbox: install into a scratch prefix, headless/nested-compositor smoke test: launch, agent
+  creates master.db, `rbdevcheck` lists a test USB image (loop-mounted FAT32 via udisks), main window
+  renders (screenshot diff), plays a demo track (PipeWire null sink capture shows non-silent audio).
+- Controller tests need real hardware: a self-hosted runner with FLX4/FLX10 attached (MIDI SysEx auth,
+  audio device present). Everything else can run in CI.
+- Publish: package version bump + changelog; keep last known-good pair (GE-Proton tag + rekordbox
+  version) and let the launcher fall back to it.
+
+### 4. Ship it as an Omarchy package
+Goal: an installable package others can use on Omarchy, kept current with each rekordbox/GE-Proton release.
+- Do **not** redistribute rekordbox: the user downloads the installer; `rekordbox --install` runs it.
+- Package contents: launcher + desktop entry, udev rules (`60-pioneer-dj`, `61-rekordbox-usb-storage`),
+  modprobe conf, `patches/wine` (LGPL, keep authorship of MrNorm's patches), `bin/build-rbproton`.
+- Patched Proton: either build in the package (PKGBUILD runs the build against a pinned GE-Proton tag) or
+  ship prebuilt module overlays per GE-Proton release. Prebuilt is friendlier; needs CI.
+- Hyprland rules: can't edit the user's hyprland.lua from a package; ship a snippet + a
+  `rekordbox-setup` command that adds it (backup, `hyprctl reload`, `hyprctl configerrors`).
+- Release tracking: watch GE-Proton releases (rebuild + marker check, refuse on patch failure) and
+  rekordbox releases (smoke test: launch, library, USB devices, controller).
+- Name/branding: avoid implying official Pioneer/AlphaTheta software (e.g. `boxrekord`).
+
+### STEMS (track separation)
+- Stack: `Demucs3.dll` -> rekordbox's `onnxruntime.dll` (reports 1.18.0, DML build) -> `DirectML.dll` ->
+  D3D12 (vkd3d-proton under `proton run`) -> Vulkan. Model `hdemucs.onnx` is not shipped; rekordbox downloads
+  it once STEMS is enabled, which needs a plan that includes STEMS (or possibly hardware unlock).
+- `rekordbox3.settings`: `TrackSeparationEnable=0`, `Enable4Stems=1` on the Free plan.
+- **DirectML works under Proton (2026-11-22)**, measured with `tools/rbmlcheck.c` (rekordbox's own
+  onnxruntime + DirectML, model `models/detect_cue_model/samplecnn.onnx`): CPU 9.3 ms; DML device 0
+  (RTX 3060 eGPU) 2.1 ms; DML device 1 (Iris Xe) 8.0 ms; both match CPU output (max diff 1e-7).
+- Probe gotchas: run it via `rekordbox --install cmd /c <bat>` (= `proton run`, which sets the
+  vkd3d-proton/DXVK overrides; `--run`/`runinprefix` falls back to Wine's own d3d12), cwd = rekordbox
+  dir or SetDllDirectory (onnxruntime delay-loads DirectML.dll; error 0xc06d007e otherwise), and send
+  stdout to a file (proton run doesn't pass the console through).
+- Still to verify with an entitled plan: model download, hdemucs ops on DML, real-time 2/4-deck load.
+
+## Gotchas
+- Startup news popup (`rekordboxAgent` window, 560x346, frameless) has no close button; on Windows it hides
+  on blur, which doesn't arrive under Wine+Hyprland. `bin/rekordbox-dismiss-news` (started by the launcher)
+  closes it once within 3 min of launch; `REKORDBOX_KEEP_NEWS=1` disables. Manual: Super+W.
+- **FwUpdateManager.exe** (`C:\Program Files (x86)\Pioneer\FwUpdateManager`) is installed with rekordbox as an
+  auto-start Windows service (`Services\FwUpdateManager`, was `Start=2`) and checks connected Pioneer hardware
+  for firmware. Never flash controller/CDJ firmware under Wine; a failed flash can brick the unit. Do
+  firmware updates on real Windows/macOS. Disabled 2026-11-22: service `Start=4`, and the launcher renames
+  `FwUpdateManager.exe`/`FwDownloader.exe` to `*.disabled` on every launch (rekordbox updates reinstall them).
+- Never run rekordbox from a shell with `ELECTRON_RUN_AS_NODE` set (launcher handles it).
+- `pkill -f rekordbox.exe` from a bash command can kill the command itself; use `'[r]ekordbox\.exe'`.
+- Don't leave `WINEDEBUG=+file` traces running: one reached 7 GB.
+- Hard-killing rekordbox can make it move the library to `Corrupt/`. Close the window instead.
+- Old broken library files are kept in `~/.local/share/rekordbox-proton/library-backup-*`.
+
+## References
+- MrNorm/rekordbox-wine: patch series + measurements (docs/investigation/THEMES), LGPL patches.
+  https://github.com/MrNorm/rekordbox-wine

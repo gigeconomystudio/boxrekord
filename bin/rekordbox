@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# rekordbox under GE-Proton. Uses the newest GE-Proton in Steam's
+# compatibilitytools.d and the newest rekordbox installed in the prefix,
+# so both Proton updates and rekordbox self-updates are picked up.
+#   rekordbox                 launch
+#   rekordbox --install X.exe run a rekordbox installer in the prefix
+#   rekordbox --run CMD...    run any Windows command in the prefix
+set -euo pipefail
+STEAM="${STEAM_DIR:-$HOME/.local/share/Steam}"
+export STEAM_COMPAT_DATA_PATH="${REKORDBOX_PREFIX:-$HOME/.local/share/rekordbox-proton}"
+export STEAM_COMPAT_CLIENT_INSTALL_PATH="$STEAM"
+# SteamAppId=0 gives the window class steam_app_0, which the rekordbox rules in
+# ~/.config/hypr/hyprland.lua match.
+export SteamAppId=0 SteamGameId=0
+# Xalia (GE-Proton's gamepad/accessibility overlay) crashes on rekordbox and
+# interferes with mouse input in its dialogs.
+export PROTON_USE_XALIA=0
+# rekordboxAgent is an Electron app. ELECTRON_RUN_AS_NODE (set by VS Code and other
+# Electron hosts) turns it into plain Node, so it exits at once and rekordbox can't
+# create its library ("Unable to open the database file").
+unset ELECTRON_RUN_AS_NODE ELECTRON_NO_ATTACH_CONSOLE ELECTRON_OZONE_PLATFORM_HINT
+# Prefer the patched build (GE-Proton*-rekordbox, made by bin/build-rbproton): it carries
+# the USB-drive, MIDI and USB host-controller fixes from patches/wine. Fall back to stock.
+newest() { ls -d "$STEAM"/compatibilitytools.d/$1 2>/dev/null | sort -V | tail -1; }
+PROTON_DIR="${REKORDBOX_PROTON:-$(newest 'GE-Proton*-rekordbox')}"
+[[ -n "$PROTON_DIR" ]] || PROTON_DIR="$(newest 'GE-Proton*-x86_64')"
+[[ -n "$PROTON_DIR" ]] || PROTON_DIR="$(newest 'GE-Proton*')"
+[[ -x "$PROTON_DIR/proton" ]] || { echo "no GE-Proton found in $STEAM/compatibilitytools.d" >&2; exit 1; }
+mkdir -p "$STEAM_COMPAT_DATA_PATH"
+LOGDIR="${XDG_STATE_HOME:-$HOME/.local/state}/rekordbox-proton"; mkdir -p "$LOGDIR"
+HERE="$(dirname "$(readlink -f "$0")")"
+# Side commands (--run/--unjam, sidecars) must use the Proton the session runs on.
+export REKORDBOX_PROTON="$PROTON_DIR"
+
+case "${1:-}" in
+  --install) shift; exec python3 "$PROTON_DIR/proton" run "$@" ;;
+  # runinprefix: no session setup, and it does not wait for a running rekordbox to exit
+  --run)     shift; exec python3 "$PROTON_DIR/proton" runinprefix "$@" ;;
+  # A modal dialog that ended up off-screen (e.g. after a monitor dropped out) is never
+  # mapped by winex11, so rekordbox looks frozen. List windows and move such dialogs back.
+  --unjam)
+    python3 "$PROTON_DIR/proton" runinprefix "Z:$HERE/../tools/rbwincheck.exe" --fix "Z:$LOGDIR/unjam.txt" >/dev/null 2>&1 || true
+    { echo "== $(date '+%F %T')"; cat "$LOGDIR/unjam.txt"; } >>"$LOGDIR/unjam.log"
+    exec cat "$LOGDIR/unjam.txt" ;;
+esac
+
+EXE="$(ls -d "$STEAM_COMPAT_DATA_PATH"/pfx/drive_c/Program\ Files/rekordbox/rekordbox\ */rekordbox.exe 2>/dev/null | sort -V | tail -1)"
+[[ -n "$EXE" ]] || { echo "rekordbox is not installed; run: rekordbox --install Install_rekordbox_x64_*.exe" >&2; exit 1; }
+# Never let Pioneer's firmware updater run under Wine: a failed flash can brick a
+# controller. It installs as an auto-start service and comes back with rekordbox
+# updates, so disable both on every launch. Do firmware updates on Windows/macOS.
+FWU="$STEAM_COMPAT_DATA_PATH/pfx/drive_c/Program Files (x86)/Pioneer/FwUpdateManager"
+for f in FwUpdateManager.exe FwDownloader.exe; do
+  [[ -f "$FWU/$f" ]] && mv -f "$FWU/$f" "$FWU/$f.disabled"
+done
+# Drop drive letters of USB sticks unplugged while rekordbox wasn't running: mountmgr only
+# removes a letter when it sees the unplug, and at startup it turns every dosdevices link
+# back into a (phantom) removable volume. Only touch letters whose mount dir or raw device
+# is gone, and only while no Wine session is using the prefix.
+if ! pgrep -f '[r]ekordbox\.exe' >/dev/null; then
+  DD="$STEAM_COMPAT_DATA_PATH/pfx/dosdevices"
+  for l in "$DD"/[d-y]:: "$DD"/[d-y]:; do
+    [[ -L "$l" ]] || continue
+    case "$(readlink "$l")" in /dev/*|/run/media/*|/media/*|/mnt/*) ;; *) continue ;; esac
+    [[ -e "$l" ]] && { [[ "$l" == *:: ]] || mountpoint -q "$(readlink "$l")"; } && continue
+    letter="${l%%:*}"; rm -f "$letter:" "$letter::"
+    echo "pruned stale drive ${letter##*/}:" >&2
+  done
+fi
+cd "$(dirname "$EXE")"
+{ ls -1t "$LOGDIR"/run-*.log 2>/dev/null || true; } | tail -n +6 | xargs -r rm -f
+# Startup news popup can't be closed under Hyprland; dismiss it (REKORDBOX_KEEP_NEWS=1 to keep it).
+[[ -n "${REKORDBOX_KEEP_NEWS:-}" ]] || "$HERE/rekordbox-dismiss-news" >/dev/null 2>&1 &
+# Bring back dialogs stranded off-screen after monitor changes (see bin/rekordbox-unjam-watch).
+"$HERE/rekordbox-unjam-watch" >/dev/null 2>&1 &
+exec python3 "$PROTON_DIR/proton" run ./rekordbox.exe "$@" >"$LOGDIR/run-$(date +%Y%m%d-%H%M%S).log" 2>&1

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=rekordbox
+Comment=rekordbox DJ software (Proton)
+Exec=rekordbox
+Icon=audio-x-generic
+Categories=AudioVideo;Audio;
+StartupWMClass=steam_app_0

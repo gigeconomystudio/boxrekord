@@ -1,0 +1,15 @@
+# Applied in order by bin/build-rbproton with zero fuzz. Rebased to the GE-Proton Wine tree
+# (upstream/ holds MrNorm's originals, which target Wine 11.16+). Commented = not rebased yet.
+0001-dxgi-implement-WaitForVBlank.patch
+#0002-mmdevapi-exclusive-event-streams.patch
+#0003-winealsa-exclusive-audio.patch
+0004-winealsa-midi.patch
+#0005-winex11-popup-not-managed.patch
+0006-mountmgr-removable-unknown-media.patch
+0007-mountmgr-storage-descriptor-truth.patch
+0008-setupapi-physical-device-object-name.patch
+0009-mountmgr-volume-devnodes.patch
+0010-wineusb-hcd-unixlib.patch
+0011-mountmgr-proton-volume-presence.patch
+0012-ntdll-storage-property-block-device.patch
+# after the series: splice-usbhcd.py rbw-usbhcd.c (PE half of 0010)

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Close rekordbox's startup news popup (rekordboxAgent window, ~560x346, frameless).
+# On Windows it hides when it loses focus; under Wine on Hyprland that blur doesn't
+# reliably arrive, so it sticks with no way to close it. Started by bin/rekordbox;
+# watches only the first few minutes after launch and closes it once.
+set -u
+[[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] || exit 0
+command -v hyprctl >/dev/null || exit 0
+deadline=$(( SECONDS + ${1:-180} ))
+while (( SECONDS < deadline )); do
+  addr=$(hyprctl clients -j 2>/dev/null | python3 -c '
+import json, sys
+for c in json.load(sys.stdin):
+    if c["class"] == "steam_app_0" and c["title"] == "rekordboxAgent" and c["floating"] \
+       and abs(c["size"][0] - 560) < 80 and abs(c["size"][1] - 346) < 80:
+        print(c["address"]); break' 2>/dev/null)
+  if [[ -n "$addr" ]]; then
+    sleep 1   # let it finish painting so rekordbox records it as shown
+    hyprctl dispatch "hl.dsp.window.close({ window = \"address:$addr\" })" >/dev/null 2>&1
+    exit 0
+  fi
+  sleep 2
+done
