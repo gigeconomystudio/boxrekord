@@ -121,6 +121,10 @@ say "building (log: $WORK/make.log)"
 make -j"${JOBS:-$(nproc)}" aarch64_LDFLAGS="$align" arm64ec_LDFLAGS="$align" "${targets[@]}" >"$WORK/make.log" 2>&1 ||
   { grep -E 'error|No rule' "$WORK/make.log" | head -n 20 >&2; die "build failed"; }
 
+# The window tool that "rekordbox --unjam" runs. x86_64, like rekordbox.
+x86_64-w64-mingw32-gcc -O2 -s -o "$PATCHES/../../tools/rbwincheck.exe" "$PATCHES/../../tools/rbwincheck.c" -luser32 ||
+  die "could not build tools/rbwincheck.exe"
+
 # ---------------------------------------------------------------- 4. assemble and verify
 STAGE="$CT/.$TAG-aarch64-rekordbox.tmp"; rm -rf -- "$STAGE"
 cp -a --reflink=auto "$BASE" "$STAGE"; LIB="$STAGE/files/lib/wine" ORIG="$BASE/files/lib/wine"
