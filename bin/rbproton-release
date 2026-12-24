@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# rbproton-release: pack a finished GE-Proton<ver>-rekordbox as a small release file, or install one.
+#
+# Usage: rbproton-release pack GE-Proton11-19 OUTDIR   (after build-rbproton)
+#        rbproton-release install FILE.tar.gz
+#
+# The file holds only the rebuilt Wine libraries. "install" adds them to a copy of the unmodified
+# GE-Proton release, which it downloads (sha512-verified) if it isn't installed.
+set -euo pipefail
+CT="${STEAM_DIR:-$HOME/.local/share/Steam}/compatibilitytools.d"
+GE_REPO=https://github.com/GloriousEggroll/proton-ge-custom
+die() { echo "error: $*" >&2; exit 1; }
+tag_ok() { [[ "$1" =~ ^GE-Proton[0-9]+-[0-9]+$ ]] || die "not a GE-Proton tag: '$1'"; }
+work=""
+trap '[[ -z "$work" ]] || rm -rf -- "$work"' EXIT
+
+case "${1:-}" in
+pack)
+  (($# == 3)) || die "usage: rbproton-release pack TAG OUTDIR"
+  tag_ok "$2"; built="$CT/$2-rekordbox"; info="$built/rbproton-build.txt"
+  [[ -f "$info" ]] || die "$built was not made by build-rbproton"
+  mkdir -p "$3"; out="$(realpath "$3")/boxrekord-$2-x86_64.tar.gz"
+  mapfile -t files < <(sed -n '/^replaced:/,$ s/^  //p' "$info")
+  ((${#files[@]})) || die "no replaced files listed in $info"
+  work="$(mktemp -d)"
+  for f in "${files[@]}"; do install -D "$built/files/lib/wine/$f" "$work/wine/$f"; done
+  cp "$info" "$work/"
+  tar -C "$work" --owner=0 --group=0 --sort=name -czf "$out" rbproton-build.txt wine
+  (cd "$(dirname "$out")" && sha256sum "$(basename "$out")" >"$(basename "$out").sha256")
+  echo "$out"
+  ;;
+install)
+  (($# == 2)) && [[ -f "$2" ]] || die "usage: rbproton-release install FILE.tar.gz"
+  work="$(mktemp -d)"
+  tar -xzf "$2" -C "$work" --no-same-owner
+  base="$(sed -n 's/^base: //p' "$work/rbproton-build.txt")"; tag="${base%-x86_64}"; tag_ok "$tag"
+  out="$CT/$tag-rekordbox"
+  if pgrep -f "$out/" >/dev/null; then die "quit rekordbox first"; fi
+  mkdir -p "$CT"
+  if [[ ! -x "$CT/$base/proton" ]]; then
+    (cd "$work" && curl -fLO "$GE_REPO/releases/download/$tag/$base.tar.gz" \
+      && curl -fsSLO "$GE_REPO/releases/download/$tag/$base.sha512sum" && sha512sum -c "$base.sha512sum") \
+      || die "could not download $base"
+    tar -xzf "$work/$base.tar.gz" -C "$CT"
+  fi
+  stage="$CT/.$tag-rekordbox.new"
+  rm -rf -- "${CT:?}/.$tag-rekordbox.new"
+  cp -a --reflink=auto "$CT/$base" "$stage"
+  while IFS= read -r -d '' f; do
+    [[ -f "$stage/files/lib/wine/$f" ]] || die "$base has no $f"
+    install -m755 "$work/wine/$f" "$stage/files/lib/wine/$f"
+  done < <(cd "$work/wine" && find . -type f -printf '%P\0')
+  cp "$work/rbproton-build.txt" "$stage/"
+  sed -i -E "0,/^(\s*)\"[^\"]+\"(\s*\/\/ Internal name)/s//\1\"$tag-rekordbox\"\2/; \
+    s/(\"display_name\"\s*)\"[^\"]*\"/\1\"$tag-rekordbox\"/" "$stage/compatibilitytool.vdf"
+  if [[ -e "$out" ]]; then mv "$out" "$out.old.$$"; fi
+  mv "$stage" "$out"
+  rm -rf -- "${out:?}.old.$$"
+  echo "installed $out"
+  ;;
+*) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac
