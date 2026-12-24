@@ -46,6 +46,8 @@ case "${1:-}" in
   # A modal dialog that ended up off-screen (e.g. after a monitor dropped out) is never
   # mapped by winex11, so rekordbox looks frozen. List windows and move such dialogs back.
   --unjam)
+    [[ -f "$HERE/../tools/rbwincheck.exe" ]] ||
+      { echo "tools/rbwincheck.exe is missing; see 'Building the diagnostic tools' in README.md" >&2; exit 1; }
     "${WRAP[@]}" python3 "$PROTON_DIR/proton" runinprefix "Z:$HERE/../tools/rbwincheck.exe" --fix "Z:$LOGDIR/unjam.txt" >/dev/null 2>&1 || true
     { echo "== $(date '+%F %T')"; cat "$LOGDIR/unjam.txt"; } >>"$LOGDIR/unjam.log"
     exec cat "$LOGDIR/unjam.txt" ;;
@@ -77,6 +79,18 @@ if ! pgrep -f '[r]ekordbox\.exe' >/dev/null; then
     letter="${l%%:*}"; rm -f "$letter:" "$letter::"
     echo "pruned stale drive ${letter##*/}:" >&2
   done
+fi
+# Without these, dialogs ignore clicks and the pointer gets stuck (docs/NOTES.md, "Input / windows
+# under Hyprland"). Only add what is missing, so a value you changed yourself stays.
+REG="$STEAM_COMPAT_DATA_PATH/pfx/user.reg"; missing=()
+for v in UseTakeFocus GrabPointer GrabFullscreen; do
+  sed -n '/^\[Software\\\\Wine\\\\X11 Driver\]/,/^$/p' "$REG" | grep "^\"$v\"=" >/dev/null || missing+=("$v")
+done
+if ((${#missing[@]})); then
+  { printf 'REGEDIT4\r\n\r\n[HKEY_CURRENT_USER\\Software\\Wine\\X11 Driver]\r\n'
+    printf '"%s"="N"\r\n' "${missing[@]}"; } >"$LOGDIR/x11.reg"
+  "${WRAP[@]}" python3 "$PROTON_DIR/proton" runinprefix regedit.exe /S "Z:$LOGDIR/x11.reg" >/dev/null 2>&1 ||
+    echo "could not set the window options ${missing[*]}" >&2
 fi
 cd "$(dirname "$EXE")"
 { ls -1t "$LOGDIR"/run-*.log 2>/dev/null || true; } | tail -n +6 | xargs -r rm -f

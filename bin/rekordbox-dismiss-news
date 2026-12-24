@@ -8,11 +8,17 @@ set -u
 command -v hyprctl >/dev/null || exit 0
 deadline=$(( SECONDS + ${1:-180} ))
 while (( SECONDS < deadline )); do
-  addr=$(hyprctl clients -j 2>/dev/null | python3 -c '
+  # The class is rekordboxagent.exe on ARM64. On a scaled monitor Hyprland can report the size divided
+  # by the scale (xwayland:force_zero_scaling), so accept both.
+  addr=$({ hyprctl monitors -j; hyprctl clients -j; } 2>/dev/null | python3 -c '
 import json, sys
-for c in json.load(sys.stdin):
-    if c["class"] == "steam_app_0" and c["title"] == "rekordboxAgent" and c["floating"] \
-       and abs(c["size"][0] - 560) < 80 and abs(c["size"][1] - 346) < 80:
+text = sys.stdin.read()
+monitors, end = json.JSONDecoder().raw_decode(text)
+scales = {m["id"]: m["scale"] for m in monitors}
+for c in json.loads(text[end:]):
+    if c["class"].lower() in ("steam_app_0", "rekordboxagent.exe") and c["title"] == "rekordboxAgent" \
+       and c["floating"] and any(abs(c["size"][0] * s - 560) < 80 and abs(c["size"][1] * s - 346) < 80
+                                 for s in (1, scales.get(c["monitor"], 1))):
         print(c["address"]); break' 2>/dev/null)
   if [[ -n "$addr" ]]; then
     sleep 1   # let it finish painting so rekordbox records it as shown
