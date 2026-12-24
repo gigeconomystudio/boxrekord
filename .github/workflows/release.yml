@@ -1,0 +1,136 @@
+# Every hour: if GE-Proton has a release that boxrekord has not been released for yet, apply
+# patches/wine to it, build, test and publish. If a step fails, nothing is published and an issue is
+# opened. Run it by hand to publish the current patches again for the same GE-Proton.
+name: release
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: GE-Proton tag (empty = latest)
+        default: ''
+permissions:
+  contents: read
+concurrency: release
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      tag: ${{ steps.find.outputs.tag }}
+      release: ${{ steps.find.outputs.release }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - id: find
+        env:
+          WANTED: ${{ inputs.tag }}
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -euo pipefail
+          ge=repos/GloriousEggroll/proton-ge-custom/releases
+          tag="${WANTED:-$(gh api $ge/latest --jq .tag_name)}"
+          [[ "$tag" =~ ^GE-Proton[0-9]+-[0-9]+$ ]] || { echo "::error::unexpected tag '$tag'"; exit 1; }
+          # GE adds the files after publishing the release; wait for the next hour if they are missing.
+          if ! gh api "$ge/tags/$tag" --jq '.assets[].name' | grep -qxE "$tag(-x86_64)?\.sha512sum"; then
+            echo "$tag has no x86_64 files yet"; exit 0
+          fi
+          last="$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name' |
+            sed -n "s/^$tag-r\([0-9]*\)$/\1/p" | sort -n | tail -n1)"
+          if [[ -n "$last" && "$MANUAL" != true ]]; then echo "$tag-r$last is already published"; exit 0; fi
+          # One failure report per GE-Proton release; run by hand after fixing it.
+          if [[ "$MANUAL" != true ]] && gh issue list --state open --search "in:title \"$tag\"" --json title \
+            --jq '.[].title' | grep -qxF "Release for $tag failed"; then
+            echo "$tag failed before and its issue is still open"; exit 0
+          fi
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          echo "release=$tag-r$(( ${last:-0} + 1 ))" >>"$GITHUB_OUTPUT"
+      # GitHub switches schedules off after 60 days without commits; this resets that.
+      - run: gh workflow enable release.yml || true
+
+  build:
+    needs: check
+    if: needs.check.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    container: archlinux:latest
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+      STEAM_DIR: /build/steam
+      RBPROTON_CACHE: /build/cache
+    steps:
+      - name: Install build tools
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git python perl bison flex mingw-w64-gcc \
+            alsa-lib dbus ffmpeg fontconfig freetype2 gettext gnutls gst-plugins-base-libs \
+            libglvnd libpcap libpulse libunwind libusb libx11 libxcomposite libxcursor libxext libxi \
+            libxinerama libxkbcommon libxrandr mesa systemd-libs vulkan-headers vulkan-icd-loader \
+            wayland wayland-protocols xorg-server-xvfb
+      - uses: actions/checkout@v4
+      - name: Patch and build
+        run: bin/build-rbproton --download "$TAG"
+      - name: Start a Wine folder and run a Windows program
+        run: xvfb-run -a bin/rbproton-smoke "$STEAM_DIR/compatibilitytools.d/$TAG-rekordbox"
+      - run: bin/rbproton-release pack "$TAG" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs
+          path: /build/cache/logs
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.check.outputs.tag }}
+      RELEASE: ${{ needs.check.outputs.release }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - run: |
+          cat >notes.md <<EOF
+          The rekordbox Wine patches from this commit, built for $TAG (x86_64).
+
+          Install: \`bin/rbproton-release install boxrekord-$TAG-x86_64.tar.gz\`
+
+          Built automatically. The build checked that every patch applied and that a Windows program
+          starts. rekordbox itself was not tested with this version.
+          EOF
+          gh release create "$RELEASE" dist/* --target "$GITHUB_SHA" --prerelease \
+            --title "boxrekord for $TAG (${RELEASE##*-})" --notes-file notes.md
+
+  report:
+    needs: [check, build, publish]
+    if: always() && needs.check.outputs.tag != '' && (needs.build.result == 'failure' || needs.publish.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - run: |
+          title="Release for $TAG failed"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if ! gh issue list --state open --json title --jq '.[].title' | grep -qxF "$title"; then
+            gh issue create --title "$title" --body "Nothing was published. Log: $url
+
+          After fixing it, run the release workflow by hand and close this issue."
+          fi

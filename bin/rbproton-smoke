@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# rbproton-smoke: check that a Proton folder can create a Wine folder and run a Windows program.
+# Usage: rbproton-smoke PROTON_DIR   (needs an X display; without one: xvfb-run -a rbproton-smoke ...)
+set -euo pipefail
+proton="$(realpath "$1")/proton"
+[[ -n "${DISPLAY:-}" ]] || { echo "error: no X display; use xvfb-run -a" >&2; exit 1; }
+data="$(mktemp -d)"
+wrap=()
+[[ "$(getconf PAGESIZE)" == 4096 ]] || wrap=(userpages 4k)
+export STEAM_COMPAT_DATA_PATH="$data" STEAM_COMPAT_CLIENT_INSTALL_PATH="$data/steam"
+export SteamAppId=0 SteamGameId=0 PROTON_USE_XALIA=0
+mkdir -p "$data/steam"
+cleanup() {
+  WINEPREFIX="$data/pfx" timeout 20 "${wrap[@]}" "$(dirname "$proton")/files/bin/wineserver" -k || true
+  rm -rf -- "${data:?}"
+}
+trap cleanup EXIT
+# "run" creates the Wine folder but hides output; "runinprefix" shows it. The output goes to a file,
+# because Wine's background processes would keep a pipe open.
+timeout 120 "${wrap[@]}" python3 "$proton" run wineboot.exe -i >"$data/log" 2>&1 </dev/null || true
+timeout 60 "${wrap[@]}" python3 "$proton" runinprefix cmd.exe /c ver >"$data/out" 2>>"$data/log" </dev/null || true
+out="$(tr -d '\r' <"$data/out")"
+if ! grep -q 'Microsoft Windows' <<<"$out"; then
+  tail -n 40 "$data/log" >&2
+  echo "error: no answer from a Windows program" >&2; exit 1
+fi
+grep 'Microsoft Windows' <<<"$out"
