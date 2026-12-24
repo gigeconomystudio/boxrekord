@@ -21,11 +21,18 @@ export PROTON_USE_XALIA=0
 unset ELECTRON_RUN_AS_NODE ELECTRON_NO_ATTACH_CONSOLE ELECTRON_OZONE_PLATFORM_HINT
 # Prefer the patched build (GE-Proton*-rekordbox, made by bin/build-rbproton): it carries
 # the USB-drive, MIDI and USB host-controller fixes from patches/wine. Fall back to stock.
-newest() { ls -d "$STEAM"/compatibilitytools.d/$1 2>/dev/null | sort -V | tail -1; }
+newest() { { ls -d "$STEAM"/compatibilitytools.d/$1 2>/dev/null || true; } | sort -V | tail -1; }
 PROTON_DIR="${REKORDBOX_PROTON:-$(newest 'GE-Proton*-rekordbox')}"
-[[ -n "$PROTON_DIR" ]] || PROTON_DIR="$(newest 'GE-Proton*-x86_64')"
+[[ -n "$PROTON_DIR" ]] || PROTON_DIR="$(newest "GE-Proton*-$(uname -m)")"
 [[ -n "$PROTON_DIR" ]] || PROTON_DIR="$(newest 'GE-Proton*')"
 [[ -x "$PROTON_DIR/proton" ]] || { echo "no GE-Proton found in $STEAM/compatibilitytools.d" >&2; exit 1; }
+# Wine needs 4K pages; Apple Silicon kernels use 16K. userpages gives one process tree 4K pages.
+WRAP=()
+if [[ "$(getconf PAGESIZE)" != 4096 ]]; then
+  command -v userpages >/dev/null && userpages 4k true ||
+    { echo "Wine needs 4K pages, and 'userpages 4k' does not work here (boot with user4k=on)" >&2; exit 1; }
+  WRAP=(userpages 4k)
+fi
 mkdir -p "$STEAM_COMPAT_DATA_PATH"
 LOGDIR="${XDG_STATE_HOME:-$HOME/.local/state}/rekordbox-proton"; mkdir -p "$LOGDIR"
 HERE="$(dirname "$(readlink -f "$0")")"
@@ -33,18 +40,18 @@ HERE="$(dirname "$(readlink -f "$0")")"
 export REKORDBOX_PROTON="$PROTON_DIR"
 
 case "${1:-}" in
-  --install) shift; exec python3 "$PROTON_DIR/proton" run "$@" ;;
+  --install) shift; exec "${WRAP[@]}" python3 "$PROTON_DIR/proton" run "$@" ;;
   # runinprefix: no session setup, and it does not wait for a running rekordbox to exit
-  --run)     shift; exec python3 "$PROTON_DIR/proton" runinprefix "$@" ;;
+  --run)     shift; exec "${WRAP[@]}" python3 "$PROTON_DIR/proton" runinprefix "$@" ;;
   # A modal dialog that ended up off-screen (e.g. after a monitor dropped out) is never
   # mapped by winex11, so rekordbox looks frozen. List windows and move such dialogs back.
   --unjam)
-    python3 "$PROTON_DIR/proton" runinprefix "Z:$HERE/../tools/rbwincheck.exe" --fix "Z:$LOGDIR/unjam.txt" >/dev/null 2>&1 || true
+    "${WRAP[@]}" python3 "$PROTON_DIR/proton" runinprefix "Z:$HERE/../tools/rbwincheck.exe" --fix "Z:$LOGDIR/unjam.txt" >/dev/null 2>&1 || true
     { echo "== $(date '+%F %T')"; cat "$LOGDIR/unjam.txt"; } >>"$LOGDIR/unjam.log"
     exec cat "$LOGDIR/unjam.txt" ;;
 esac
 
-EXE="$(ls -d "$STEAM_COMPAT_DATA_PATH"/pfx/drive_c/Program\ Files/rekordbox/rekordbox\ */rekordbox.exe 2>/dev/null | sort -V | tail -1)"
+EXE="$({ ls -d "$STEAM_COMPAT_DATA_PATH"/pfx/drive_c/Program\ Files/rekordbox/rekordbox\ */rekordbox.exe 2>/dev/null || true; } | sort -V | tail -1)"
 [[ -n "$EXE" ]] || { echo "rekordbox is not installed; run: rekordbox --install Install_rekordbox_x64_*.exe" >&2; exit 1; }
 # Never let Pioneer's firmware updater run under Wine: a failed flash can brick a
 # controller. It installs as an auto-start service and comes back with rekordbox
@@ -52,6 +59,10 @@ EXE="$(ls -d "$STEAM_COMPAT_DATA_PATH"/pfx/drive_c/Program\ Files/rekordbox/reko
 FWU="$STEAM_COMPAT_DATA_PATH/pfx/drive_c/Program Files (x86)/Pioneer/FwUpdateManager"
 for f in FwUpdateManager.exe FwDownloader.exe; do
   [[ -f "$FWU/$f" ]] && mv -f "$FWU/$f" "$FWU/$f.disabled"
+done
+# rekordbox 7.3.0 also bundles an updater installer in each version's folder.
+for f in "$STEAM_COMPAT_DATA_PATH"/pfx/drive_c/Program\ Files/rekordbox/rekordbox\ */residentmanager/FWUPDM_*.exe; do
+  if [[ -f "$f" ]]; then mv -f "$f" "$f.disabled"; fi
 done
 # Drop drive letters of USB sticks unplugged while rekordbox wasn't running: mountmgr only
 # removes a letter when it sees the unplug, and at startup it turns every dosdevices link
@@ -73,4 +84,4 @@ cd "$(dirname "$EXE")"
 [[ -n "${REKORDBOX_KEEP_NEWS:-}" ]] || "$HERE/rekordbox-dismiss-news" >/dev/null 2>&1 &
 # Bring back dialogs stranded off-screen after monitor changes (see bin/rekordbox-unjam-watch).
 "$HERE/rekordbox-unjam-watch" >/dev/null 2>&1 &
-exec python3 "$PROTON_DIR/proton" run ./rekordbox.exe "$@" >"$LOGDIR/run-$(date +%Y%m%d-%H%M%S).log" 2>&1
+exec "${WRAP[@]}" python3 "$PROTON_DIR/proton" run ./rekordbox.exe "$@" >"$LOGDIR/run-$(date +%Y%m%d-%H%M%S).log" 2>&1
