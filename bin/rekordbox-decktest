@@ -1,0 +1,465 @@
+#!/usr/bin/env python3
+"""rekordbox-decktest: test a DJ controller with boxrekord and write a report others can use.
+
+Plug the controller in, then run:   rekordbox-decktest
+It finds the controller, reads rekordbox's own list of its controls, and runs every check it can by
+itself. For the controls, just move and press everything in any order: each one is ticked off as its
+message arrives, and the test ends by itself.
+
+  rekordbox-decktest                  everything below, one after the other
+  rekordbox-decktest detect           what Linux sees (USB, sound card, MIDI, HID access)
+  rekordbox-decktest connect          start rekordbox and check that it takes over the controller
+  rekordbox-decktest controls         tick off knobs, faders, buttons, pads and jog wheels
+  rekordbox-decktest audio            play a quiet tone on each output and look for dropouts
+  rekordbox-decktest show             print the saved report
+  rekordbox-decktest submit           send the report as a pull request (asks first; needs gh)
+Options:
+  --name NAME      controller name as rekordbox spells it, if it is not found automatically
+  --out DIR        where reports go (default: docs/devices in the repo)
+  --idle SECONDS   end the controls test after this long without a new control (default 45)
+  --replay FILE    controls: read an aseqdump recording instead of the controller
+
+It only listens to the controller's MIDI and plays sound. It never sends MIDI to the controller and
+never touches firmware. Reports leave out serial numbers and your user name.
+Needs alsa-utils; "connect" needs rekordbox installed with bin/rekordbox. No root.
+"""
+import argparse, csv, datetime, glob, json, math, os, platform, re, select, shutil, struct, subprocess, sys, tempfile, time, wave
+
+VENDORS = {"2b73": "AlphaTheta / Pioneer DJ", "08e4": "Pioneer"}
+HERE = os.path.dirname(os.path.realpath(__file__))
+PREFIX = os.environ.get("REKORDBOX_PREFIX", os.path.expanduser("~/.local/share/rekordbox-proton"))
+SCHEMA = 1
+# Controls every deck needs to be usable. The rest of the mapping also holds effect names and internal
+# states nobody can press, so it is reported but does not decide the result.
+CORE = re.compile(r"PlayPause|Cue|Sync|LoopIn|LoopOut|TempoSlider|Jog(Touch|Scratch|PitchBend)|WheelPitchBend|"
+                  r"CrossFader|ChannelFader|Gain|EQ(High|Mid|Low)|HeadphoneCue|Headphones?(Mix|Vol(ume)?)|MasterLevel|"
+                  r"Browse|Browse\+Press|Load|HotCue(Mode)?|PAD[1-8]_PadMode1|CFXParameter(CH[1-4])?")
+
+
+def run(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        return ""
+
+
+def read(path, default=""):
+    try:
+        with open(path, errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def say(ok, text):
+    print({True: "  ok    ", False: "  FAIL  ", None: "  --    "}[ok] + text, flush=True)
+
+
+# ------------------------------------------------------------------ rekordbox's mapping files
+def mapping_dir():
+    dirs = glob.glob(os.path.join(glob.escape(PREFIX), "pfx/drive_c/Program Files/rekordbox/rekordbox */MidiMappings"))
+    return max(dirs, key=lambda d: [int(n) for n in re.findall(r"\d+", d.split("/")[-2])], default=None)
+
+
+def plain(name):
+    return re.sub(r"[^a-z0-9]", "", re.sub(r"^(pioneer( dj)?|alphatheta)\s+", "", name.lower()))
+
+
+def find_mapping(name):
+    d = mapping_dir()
+    for f in sorted(glob.glob(os.path.join(glob.escape(d), "*.midi.csv"))) if d else []:
+        if plain(os.path.basename(f)[:-9]) == plain(name):
+            return f
+    return None
+
+
+def parse_mapping(lines):
+    """rekordbox's CSV -> {(status, data1): {"name", "kind", "deck", "needed"}} for everything the deck sends.
+
+    Codes are four hex digits (status, number). A deck column holds either the MIDI channel for that
+    deck or a complete code. A leading # only hides a row from rekordbox's MIDI editor."""
+    out = {}
+    for row in csv.reader(lines):
+        row = [c.strip() for c in row] + [""] * 15
+        name, func, kind, base = row[0].lstrip("#").strip(), row[1], row[2], row[3]
+        if not func or kind in ("", "type", "Indicator", "IndicatorHiRes", "JogIndicator", "JogIndicatorHiRes",
+                                "Value", "RawValue", "Parameter"):
+            continue
+        codes = []
+        if re.fullmatch(r"[0-9A-Fa-f]{4}", base) and not any(row[4:8]):
+            codes = [(0, int(base, 16))]
+        for i, cell in enumerate(row[4:8]):
+            if re.fullmatch(r"[0-9A-Fa-f]{4}", cell):
+                codes.append((i + 1, int(cell, 16)))
+            elif re.fullmatch(r"\d{1,2}", cell) and int(cell) < 16 and re.fullmatch(r"[0-9A-Fa-f]{4}", base):
+                codes.append((i + 1, (int(base, 16) & 0xF0FF) | int(cell) << 8))
+        for deck, code in codes:
+            key = (code >> 8, code & 0xFF)
+            if key[0] >> 4 not in (0x9, 0xB, 0xE):
+                continue
+            item = {"name": func, "kind": kind, "deck": deck, "needed": bool(CORE.fullmatch(func)) and deck < 3}
+            if key not in out or (item["needed"] and not out[key]["needed"]):
+                out[key] = item
+    return out
+
+
+def label(item):
+    return item["name"] + (f" (deck {item['deck']})" if item["deck"] else "")
+
+
+# ------------------------------------------------------------------ the controller, as Linux sees it
+def find_decks():
+    decks = []
+    for dev in sorted(glob.glob("/sys/bus/usb/devices/*")):
+        vid = read(dev + "/idVendor")
+        cards = [int(m[1]) for m in (re.search(r"/card(\d+)$", c) for c in glob.glob(dev + "/*/sound/card*")) if m]
+        name = read(dev + "/product")
+        if not vid or not name or not (vid in VENDORS or (cards and find_mapping(name))):
+            continue
+        hid = [os.path.basename(h) for h in glob.glob(dev + "/*/*/hidraw/hidraw*")]
+        ifaces = [read(i + "/bInterfaceClass") + "/" + read(i + "/bInterfaceSubClass")
+                  for i in sorted(glob.glob(dev + "/*:*"))]
+        decks.append({"name": name, "usb_id": vid + ":" + read(dev + "/idProduct"), "firmware": read(dev + "/bcdDevice"),
+                      "interfaces": ifaces, "card": cards[0] if cards else None, "hidraw": hid})
+    return decks
+
+
+def seq_port(card):
+    for m in re.finditer(r"^client (\d+): .*?card=(\d+)\]", run("aconnect", "-l"), re.M):
+        if int(m[2]) == card:
+            return m[1] + ":0"
+    return None
+
+
+def pcm(card, direction):
+    text = read(f"/proc/asound/card{card}/stream0")
+    part = re.search(direction + r":(.*?)(?=\n\S|\Z)", text, re.S)
+    if not part:
+        return None
+    ch = [int(x) for x in re.findall(r"Channels: (\d+)", part[1])]
+    rates = re.findall(r"Rates: ([^\n]+)", part[1])
+    fmt = re.findall(r"Format: (\S+)", part[1])
+    return {"channels": max(ch), "rates": rates[0], "format": fmt[0]} if ch else None
+
+
+def detect(deck, res):
+    print(f"\n{deck['name']}  USB {deck['usb_id']}  firmware {deck['firmware']}")
+    card = deck["card"]
+    m = find_mapping(deck["name"])
+    r = {"sound_card": card is not None, "midi_port": card is not None and seq_port(card) is not None,
+         "playback": pcm(card, "Playback") if card is not None else None,
+         "capture": pcm(card, "Capture") if card is not None else None,
+         "hid": bool(deck["hidraw"]),
+         "hid_access": all(os.access("/dev/" + h, os.R_OK | os.W_OK) for h in deck["hidraw"]) if deck["hidraw"] else None,
+         "mapping": bool(m)}
+    say(r["sound_card"], "sound card")
+    say(r["midi_port"], "MIDI port")
+    p = r["playback"]
+    say(bool(p) or None, f"playback: {p['channels']} channels, {p['format']}, {p['rates']} Hz" if p else "no playback")
+    say(r["hid_access"], "HID access" if deck["hidraw"] else "no HID interface (fine for many controllers)")
+    if r["hid_access"] is False:
+        print("          fix: sudo sh system/install.sh, then plug the controller in again")
+    say(r["mapping"], "rekordbox mapping: " + (os.path.basename(m) if m else "not found; use --name"))
+    r["ok"] = r["midi_port"] and r["hid_access"] is not False and r["mapping"]
+    res["detect"] = r
+
+
+# ------------------------------------------------------------------ listening to MIDI
+EVENT = re.compile(r"(Note on|Note off|Control change|Pitch bend)\s+(\d+), (?:note|controller|value) (-?\d+)(?:, (?:velocity|value) (\d+))?")
+
+
+def parse_event(line):
+    m = EVENT.search(line)
+    if not m:
+        return None
+    hi = {"Note on": 0x90, "Note off": 0x90, "Control change": 0xB0, "Pitch bend": 0xE0}[m[1]]
+    if hi == 0xE0:
+        return (hi | int(m[2]), 0), int(m[3])
+    return (hi | int(m[2]), int(m[3])), 0 if m[1] == "Note off" else int(m[4] or 0)
+
+
+class Listener:
+    def __init__(self, port=None, replay=None):
+        self.proc = None
+        if replay:
+            self.fd = open(replay, "rb")
+        else:
+            self.proc = subprocess.Popen(["stdbuf", "-oL", "aseqdump", "-p", port], stdout=subprocess.PIPE)
+            self.fd = self.proc.stdout
+        self.replay, self.buf = replay, b""
+
+    def events(self, wait):
+        """The events that arrive within `wait` seconds; None at the end of a recording."""
+        if self.replay:
+            data = self.fd.read(4096)
+            if not data:
+                return None
+        else:
+            if not select.select([self.fd], [], [], wait)[0]:
+                return []
+            data = os.read(self.fd.fileno(), 65536)
+            if not data:
+                return None
+        self.buf += data
+        *lines, self.buf = self.buf.split(b"\n")
+        return [e for e in map(parse_event, (l.decode(errors="replace") for l in lines)) if e]
+
+    def close(self):
+        if self.proc:
+            self.proc.terminate()
+            self.proc.wait()
+        self.fd.close()
+
+
+# ------------------------------------------------------------------ rekordbox takes over the controller
+def midi_out(text):
+    """/proc/asound/cardN/midi0 -> (bytes sent to the controller, whether a program has its output open).
+
+    Only the output counts: this tool's own listener opens the input."""
+    part = re.search(r"^Output 0$(.*?)(?=^\S|\Z)", text, re.S | re.M)
+    n = re.search(r"Tx bytes\s*:\s*(\d+)", part[1]) if part else None
+    return int(n[1]) if n else 0, bool(part) and "Owner PID" in part[1]
+
+
+def rekordbox_pid():
+    return run("pgrep", "-f", r"^\./rekordbox\.exe").split()
+
+
+def connect(deck, res, mapping):
+    print("\nrekordbox: starting it and waiting for it to take over the controller (up to 90 s)")
+    card, port = deck["card"], seq_port(deck["card"]) if deck["card"] is not None else None
+    if not port:
+        say(False, "no MIDI port")
+        res["connect"] = {"ok": False}
+        return
+    if rekordbox_pid():
+        sys.exit("rekordbox is already running. Close it first: this test has to see it connect.")
+    proc, sent = f"/proc/asound/card{card}/midi0", 0
+    before = midi_out(read(proc))[0]
+    ear, state = Listener(port), {}
+    subprocess.Popen([os.path.join(HERE, "rekordbox")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     stdin=subprocess.DEVNULL, start_new_session=True)
+    t0 = started = time.time()
+    r = {"midi_opened": False, "hid_opened": None if not deck["hidraw"] else False}
+    while time.time() - t0 < 90:
+        for key, val in ear.events(1) or []:
+            state[key] = val
+        tx, is_open = midi_out(read(proc))
+        sent += tx - before if tx >= before else tx     # the count starts again at 0 when the port is opened
+        before = tx
+        r["midi_opened"] = r["midi_opened"] or is_open
+        if deck["hidraw"] and not r["hid_opened"]:
+            want = {"/dev/" + h for h in deck["hidraw"]}
+            for fd in glob.glob("/proc/[0-9]*/fd/*"):
+                try:
+                    if os.readlink(fd) in want:
+                        r["hid_opened"] = True
+                        break
+                except OSError:
+                    pass
+        if sent > 2000 and len(state) > 10 and time.time() - started > 45:
+            break
+    ear.close()
+    r.update(bytes_to_deck=sent, seconds=round(time.time() - t0),
+             running=bool(rekordbox_pid()))
+    # On connecting, rekordbox makes the controller report the position of every knob and fader.
+    r["reported_positions"] = sorted({label(mapping[k]) for k in state if k in mapping and k[0] >> 4 == 0xB})
+    say(r["midi_opened"], "rekordbox opened the controller's MIDI")
+    say(r["bytes_to_deck"] > 2000, f"rekordbox sends to it ({r['bytes_to_deck']} bytes)")
+    say(bool(r["reported_positions"]) or None, f"the controller reported {len(r['reported_positions'])} knob and fader positions")
+    say(r["hid_opened"], "HID interface opened" if deck["hidraw"] else "no HID interface")
+    say(r["running"], "rekordbox is still running")
+    if not r["midi_opened"]:
+        print("          Is rekordbox showing a message? Close it, quit rekordbox and run this step again.")
+    r["ok"] = r["midi_opened"] and r["bytes_to_deck"] > 2000 and r["hid_opened"] is not False and r["running"]
+    res["connect"] = r
+
+
+# ------------------------------------------------------------------ every control
+def controls(deck, res, mapping, idle, replay=None):
+    needed = {}
+    for key, item in mapping.items():
+        if item["needed"]:
+            needed.setdefault(label(item), []).append(key)
+    port = None if replay else seq_port(deck["card"]) if deck["card"] is not None else None
+    if not mapping or not (port or replay):
+        say(False, "no mapping or no MIDI port")
+        res["controls"] = {"ok": False}
+        return
+    print(f"\nControls: move and press everything on the controller, in any order. {len(needed)} core controls to find;"
+          f"\nthe others are noted too. It ends {idle:g} s after the last new one. Ctrl+C ends it sooner.")
+    kinds = {n: mapping[k[0]]["kind"] for n, k in needed.items()}
+    by_key = {k: n for n, ks in needed.items() for k in ks}
+    ear, seen, extra, unknown, span = Listener(port, replay), [], set(), set(), {}
+    last = time.time()
+    try:
+        while time.time() - last < idle:
+            events = ear.events(1)
+            if events is None:
+                break
+            for key, val in events:
+                name = by_key.get(key)
+                if not name:
+                    coarse = (key[0], key[1] - 32)      # second half of a high-resolution control
+                    if key in mapping:
+                        if label(mapping[key]) not in extra:
+                            extra.add(label(mapping[key]))
+                            last = time.time()
+                    elif not (key[0] >> 4 == 0xB and coarse in mapping):
+                        unknown.add(f"{key[0]:02X}{key[1]:02X}")
+                    continue
+                lo, hi = span.get(name, (val, val))
+                span[name] = lo, hi = min(lo, val), max(hi, val)
+                # A knob or fader counts once it has really moved; one message can be a stray report.
+                moved = hi - lo >= 40 if kinds[name] in ("KnobSlider", "KnobSliderHiRes", "Slider") else True
+                if moved and name not in seen:
+                    seen.append(name)
+                    last = time.time()
+                    print(f"  ok    {name}   ({len(needed) - len(seen)} left)", flush=True)
+    except KeyboardInterrupt:
+        print()
+    ear.close()
+    missing = sorted(set(needed) - set(seen))
+    print(f"  {len(seen)} of {len(needed)} core controls and {len(extra)} others")
+    if missing:
+        print("  not seen: " + ", ".join(missing))
+    res["controls"] = {"ok": not missing and bool(seen or extra), "found": sorted(seen), "missing": missing,
+                       "other_controls": sorted(extra), "not_in_mapping": sorted(unknown)}
+
+
+# ------------------------------------------------------------------ sound
+def audio(deck, res):
+    p = pcm(deck["card"], "Playback") if deck["card"] is not None else None
+    if not p:
+        say(None, "no sound output on this controller")
+        res["audio"] = {"ok": None}
+        return
+    print("\nSound: a quiet tone on each output, one after the other")
+    sink = next((s["name"] for s in json.loads(run("pactl", "-f", "json", "list", "sinks") or "[]")
+                 if s.get("properties", {}).get("alsa.card") == str(deck["card"])), None)
+    if not sink:
+        say(False, "PipeWire has no output for this controller")
+        res["audio"] = {"ok": False}
+        return
+    n, rate, secs, played = p["channels"], 44100, 1.0, []
+    with tempfile.TemporaryDirectory() as tmp:
+        for ch in range(n):
+            path = os.path.join(tmp, "tone.wav")
+            with wave.open(path, "wb") as w:
+                w.setnchannels(n), w.setsampwidth(2), w.setframerate(rate)
+                total = int(rate * secs)
+                w.writeframes(b"".join(struct.pack(f"<{n}h", *(
+                    int(2500 * min(1, i / 2000, (total - i) / 2000) * math.sin(2 * math.pi * 440 * i / rate)) if c == ch else 0
+                    for c in range(n))) for i in range(total)))
+            t0 = time.time()
+            rc = subprocess.run(["pw-play", "--target", sink, path], capture_output=True).returncode
+            took = time.time() - t0
+            good = rc == 0 and secs * 0.8 < took < secs + 2      # much slower means the device's clock stalls
+            played.append(good)
+            say(good, f"output {ch + 1} ({took:.1f} s)")
+    res["audio"] = {"ok": all(played), "outputs": n, "played": played}
+
+
+# ------------------------------------------------------------------ report
+def report_path(out, name):
+    return os.path.join(out, re.sub(r"[^A-Za-z0-9-]+", "-", name).strip("-") + ".json")
+
+
+def load(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save(path, deck, res):
+    data = load(path)
+    results = {**data.get("results", {}), **res}
+    d = mapping_dir()
+    data = {"schema": SCHEMA, "name": deck["name"], "usb_id": deck["usb_id"], "firmware": deck["firmware"],
+            "interfaces": deck["interfaces"], "tested": datetime.date.today().isoformat(),
+            "arch": platform.machine(), "kernel": platform.release().split("-")[0],
+            "rekordbox": d.split("/")[-2].replace("rekordbox ", "") if d else None,
+            "proton": os.path.basename(max(glob.glob(os.path.expanduser(
+                "~/.local/share/Steam/compatibilitytools.d/GE-Proton*-rekordbox")), default="")) or None,
+            "boxrekord": run("git", "-C", HERE, "rev-parse", "--short", "HEAD").strip() or None,
+            "results": results}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    return data
+
+
+def show(data):
+    print(f"\n{data['name']} ({data['usb_id']}, firmware {data['firmware']}), tested {data['tested']} "
+          f"with rekordbox {data['rekordbox']} on {data['arch']}")
+    for part in ("detect", "connect", "controls", "audio"):
+        r = data["results"].get(part)
+        extra = f": {len(r['found'])} found, {len(r['missing'])} missing" if r and "found" in r else ""
+        say(r.get("ok") if r else None, part + (extra if r else ": not run"))
+
+
+def submit(path, data):
+    repo = os.path.realpath(os.path.join(HERE, ".."))
+    show(data)
+    if not shutil.which("gh") or not os.path.isdir(repo + "/.git"):
+        sys.exit(f"\nThis needs the GitHub CLI (gh) and a clone of the repo. Or attach this file to an issue:\n{path}")
+    if input("\nSend this report as a public pull request from your GitHub account? [y/N] ").strip().lower() != "y":
+        sys.exit("Nothing was sent.")
+    branch = "device-" + os.path.basename(path)[:-5].lower()
+    title = f"Device report: {data['name']}"
+    with tempfile.TemporaryDirectory() as tmp:
+        def do(*cmd):
+            subprocess.run(cmd, cwd=tmp + "/r", check=True)
+        subprocess.run(["gh", "repo", "fork", "gigeconomystudio/boxrekord", "--clone=false"], check=False)
+        subprocess.run(["gh", "repo", "clone", "gigeconomystudio/boxrekord", tmp + "/r", "--", "-q"], check=True)
+        do("git", "switch", "-qc", branch, "origin/main")
+        os.makedirs(tmp + "/r/docs/devices", exist_ok=True)
+        shutil.copy(path, tmp + "/r/docs/devices/")
+        do(sys.executable, "tools/device-reports")        # update the table; stops here if the report is not valid
+        do("git", "add", "docs/devices", "docs/devices.md")
+        do("git", "commit", "-qm", title)
+        do("gh", "pr", "create", "--title", title, "--body", "Made with bin/rekordbox-decktest.", "--repo", "gigeconomystudio/boxrekord")
+
+
+def main():
+    ap = argparse.ArgumentParser(usage=__doc__, add_help=False)
+    ap.add_argument("what", nargs="?", default="all",
+                    choices=["all", "detect", "connect", "controls", "audio", "show", "submit"])
+    ap.add_argument("--name"), ap.add_argument("--out", default=os.path.join(HERE, "../docs/devices"))
+    ap.add_argument("--idle", type=float, default=45), ap.add_argument("--replay")
+    ap.add_argument("-h", "--help", action="store_true")
+    a = ap.parse_args()
+    if a.help:
+        print(__doc__)
+        return
+    decks = find_decks()
+    if a.name:
+        decks = [dict(d, name=a.name) for d in decks[:1]] if len(decks) < 2 else [d for d in decks if plain(d["name"]) == plain(a.name)]
+    if not decks:
+        sys.exit("No controller found. Is it plugged in and switched on? If its name is not recognised, use --name.")
+    if len(decks) > 1:
+        sys.exit("More than one controller: " + ", ".join(d["name"] for d in decks) + ". Pick one with --name.")
+    deck, res = decks[0], {}
+    path = os.path.realpath(report_path(a.out, deck["name"]))
+    if a.what in ("show", "submit"):
+        data = load(path) or sys.exit("No report yet. Run rekordbox-decktest first.")
+        return submit(path, data) if a.what == "submit" else show(data)
+    f = find_mapping(deck["name"])
+    mapping = parse_mapping(open(f, encoding="utf-8-sig", errors="replace")) if f else {}
+    if a.what in ("all", "detect"):
+        detect(deck, res)
+    if a.what in ("all", "audio"):
+        audio(deck, res)
+    if a.what in ("all", "connect"):
+        connect(deck, res, mapping)
+    if a.what in ("all", "controls"):
+        controls(deck, res, mapping, a.idle, a.replay)
+    show(save(path, deck, res))
+    print(f"\nReport: {path}\nTo share it: rekordbox-decktest submit")
+
+
+if __name__ == "__main__":
+    main()

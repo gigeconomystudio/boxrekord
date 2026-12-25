@@ -1,3 +1,4 @@
 *.exe
 *.log
 /build/
+__pycache__/
