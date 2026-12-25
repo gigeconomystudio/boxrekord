@@ -1,0 +1,15 @@
+# Check the controller test tool and every controller report.
+name: devices
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ['bin/rekordbox-decktest', 'tools/device-reports', 'docs/devices/**', 'docs/devices.md', 'tests/**', '.github/workflows/devices.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -v tests
