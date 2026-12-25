@@ -258,6 +258,19 @@ Goal: an installable package others can use on Omarchy, kept current with each r
   stdout to a file (proton run doesn't pass the console through).
 - Still to verify with an entitled plan: model download, hdemucs ops on DML, real-time 2/4-deck load.
 
+### Startup crash with an export drive (ARM64, 2026-12-25): OPEN
+
+- Fault at `rekordbox.exe+0x280e9ed` (7.3.0), in the DeviceSQL code that opens the drive's database. The field at
+  `0x148` of a 0x160-byte object holds junk such as `0x13d`. Two crash dumps, a day apart, are identical.
+- It happens on some launches only, and leaves `PIONEER/rekordbox/brokendb` on the drive. That marker is what makes
+  the next launch report a corrupted library; the database files themselves were intact.
+- Not uninitialised memory: the only constructor (`0x14280caac`) always sets the field, and
+  `PROTON_HEAP_ZERO_MEMORY=1` still crashed (1 of 5 launches, against 2 of 3 without it, too few to compare).
+  Freed memory or a race between threads is more likely.
+- To reproduce without risking a drive: copy its `PIONEER` folder, link `dosdevices/e:` to the copy and `e::` to a
+  real FAT32 device, and start with `DBUS_SYSTEM_BUS_ADDRESS` pointing nowhere, so that Wine's drive detection
+  leaves the links alone.
+
 ## Gotchas
 - Startup news popup (`rekordboxAgent` window, 560x346, frameless) has no close button; on Windows it hides
   on blur, which doesn't arrive under Wine+Hyprland. `bin/rekordbox-dismiss-news` (started by the launcher)
