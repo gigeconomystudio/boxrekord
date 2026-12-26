@@ -6,6 +6,17 @@ Run the Windows build of rekordbox 7 under a patched GE-Proton, without the Stea
 > drives work; DJ controller support is still being built. **DDJ-FLX10 support is only partly working**,
 > and v1 will wait for it.
 
+![rekordbox playing two demo tracks in a window on the Omarchy desktop](docs/screenshots/desktop.png)
+
+<details>
+<summary>With the mixer open</summary>
+
+![rekordbox with the mixer open between the two decks](docs/screenshots/desktop-mixer.png)
+
+</details>
+
+rekordbox 7.3.0 on an M1 MacBook Air with Omarchy, playing the demo tracks it comes with.
+
 ## What works
 
 Tested with rekordbox 7.2.20 on GE-Proton11-12:
