@@ -1,0 +1,39 @@
+include: do not use x86 assembly in ARM64EC code
+
+ARM64EC defines __x86_64__, and Clang calls itself GCC 4.2, so winnt.h picked x86 instructions that
+current Clang rejects. Needed to build with an unmodified llvm-mingw.
+
+diff --git i/include/winnt.h w/include/winnt.h
+index 7863f3a..6e8bb32 100644
+--- i/include/winnt.h
++++ w/include/winnt.h
+@@ -7507,7 +7507,7 @@ static FORCEINLINE LONGLONG WINAPI InterlockedCompareExchange64( LONGLONG volati
+ static FORCEINLINE LONG WINAPI InterlockedExchange( LONG volatile *dest, LONG val )
+ {
+     LONG ret;
+-#if (__GNUC__ > 4) || ((__GNUC__ == 4) && (__GNUC_MINOR__ >= 7))
++#if defined(__clang__) || (__GNUC__ > 4) || ((__GNUC__ == 4) && (__GNUC_MINOR__ >= 7))
+     ret = __atomic_exchange_n( dest, val, __ATOMIC_SEQ_CST );
+ #elif defined(__i386__) || defined(__x86_64__)
+     __asm__ __volatile__( "lock; xchgl %0,(%1)"
+@@ -7566,7 +7566,7 @@ static FORCEINLINE LONGLONG WINAPI InterlockedDecrement64( LONGLONG volatile *de
+ static FORCEINLINE void * WINAPI InterlockedExchangePointer( void *volatile *dest, void *val )
+ {
+     void *ret;
+-#if (__GNUC__ > 4) || ((__GNUC__ == 4) && (__GNUC_MINOR__ >= 7))
++#if defined(__clang__) || (__GNUC__ > 4) || ((__GNUC__ == 4) && (__GNUC_MINOR__ >= 7))
+     ret = __atomic_exchange_n( dest, val, __ATOMIC_SEQ_CST );
+ #elif defined(__x86_64__)
+     __asm__ __volatile__( "lock; xchgq %0,(%1)" : "=r" (ret) :"r" (dest), "0" (val) : "memory" );
+@@ -7730,9 +7730,9 @@ static FORCEINLINE void WriteNoFence64( LONG64 volatile *dest, LONG64 value )
+ 
+ static FORCEINLINE DECLSPEC_NORETURN void __fastfail(unsigned int code)
+ {
+-#if defined(__x86_64__) || defined(__i386__)
++#if (defined(__x86_64__) && !defined(__arm64ec__)) || defined(__i386__)
+     for (;;) __asm__ __volatile__( "int $0x29" :: "c" ((ULONG_PTR)code) : "memory" );
+-#elif defined(__aarch64__)
++#elif defined(__aarch64__) || defined(__arm64ec__)
+     register ULONG_PTR val __asm__("x0") = code;
+     for (;;) __asm__ __volatile__( "brk #0xf003" :: "r" (val) : "memory" );
+ #elif defined(__arm__)

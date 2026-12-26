@@ -15,6 +15,7 @@
  * Build: x86_64-w64-mingw32-gcc -O2 -o rbwincheck.exe rbwincheck.c -luser32
  * Run:   rekordbox --run Z:/path/to/rbwincheck.exe Z:/tmp/out.txt   (works while rekordbox runs)
  */
+#define _WIN32_WINNT 0x0A00  /* SetProcessDpiAwarenessContext */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>

@@ -42,6 +42,8 @@ MARKERS=(
   "x86_64-unix/wineusb.so:RBW-USBHCD"
   "x86_64-windows/wineusb.sys:RBW-USBHCD"
   "x86_64-unix/ntdll.so:RBW-STORAGE-BLOCK"
+  "x86_64-windows/wininet.dll:RBW-ASYNC-READ"
+  "x86_64-unix/opengl32.so:RBW-MULTIDRAW"
 )
 
 DOWNLOAD= FORCE= FUZZ=0 CHECK= TAG=
