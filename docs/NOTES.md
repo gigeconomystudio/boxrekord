@@ -329,6 +329,15 @@ Goal: an installable package others can use on Omarchy, kept current with each r
 - Starting takes more memory than running: on a 16 GB Mac with other programs open, available memory fell
   below 800 MB in one start.
 
+### Sound delay on ARM64, GE-Proton 11-20 (2026-12-26)
+- Pressing play with the mouse until sound arrives in a PipeWire null sink: medians of 59, 72, 87 and 88 ms
+  in four runs of up to 25 presses, single values 48 to 257 ms. This includes the pointer and rekordbox's own
+  reaction, not the speakers or the FLX10. rekordbox was set to 256 samples (5.8 ms) at 44.1 kHz.
+- rekordbox opens the sound device in shared mode with a 10 ms buffer; PipeWire runs it in blocks of 236
+  samples (5.4 ms). `PROTON_MMDEV_FAKE_EXCLUSIVE` only affects exclusive mode, so it does nothing here.
+- So the sound buffers are the smaller part of the delay, and 0002/0003 (exclusive mode) can't help while
+  rekordbox uses shared mode. Through the FLX10 it still has to be measured.
+
 ## Gotchas
 - Startup news popup (`rekordboxAgent` window, 560x346, frameless) has no close button; on Windows it hides
   on blur, which doesn't arrive under Wine+Hyprland. `bin/rekordbox-dismiss-news` (started by the launcher)
