@@ -13,6 +13,7 @@ set -euo pipefail
 TAG=GE-Proton11-20
 WINE_SHA=1d4d61c60193012ae453001e4fe90708e13cbd49      # wine submodule of $TAG
 STAGING_SHA=6cc805ea57132eeaf44764e9213823c9b8d0d300   # wine-staging submodule of $TAG
+DXVK_SHA=104cf5c72298db77b12e86bb5159b1b6c077c1dc      # dxvk submodule of $TAG
 LLVM=llvm-mingw-20261215-ucrt-ubuntu-22.04-aarch64
 GH=https://github.com
 # file | url | sha256
@@ -39,6 +40,7 @@ MARKERS=(
   "aarch64-windows/wininet.dll:RBW-ASYNC-READ"
   "aarch64-unix/opengl32.so:RBW-MULTIDRAW"
   "aarch64-unix/winex11.so:RBW-POPUP"
+  "dxvk/aarch64-windows/d3d9.dll:Failed to allocate memory for image"
 )
 
 say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
@@ -124,6 +126,8 @@ say "building (log: $WORK/make.log)"
 make -j"${JOBS:-$(nproc)}" aarch64_LDFLAGS="$align" arm64ec_LDFLAGS="$align" "${targets[@]}" >"$WORK/make.log" 2>&1 ||
   { grep -E 'error|No rule' "$WORK/make.log" | head -n 20 >&2; die "build failed"; }
 
+D3D9="$(RBPROTON_STRIP=llvm-strip "$PATCHES/../../bin/build-dxvk-d3d9" arm64x "$GE" "$DXVK_SHA" "$WORK")" || die "DXVK build failed"
+
 # The window tool that "rekordbox --unjam" runs. x86_64, like rekordbox.
 x86_64-w64-mingw32-gcc -O2 -s -o "$PATCHES/../../tools/rbwincheck.exe" "$PATCHES/../../tools/rbwincheck.c" -luser32 ||
   die "could not build tools/rbwincheck.exe"
@@ -144,6 +148,9 @@ for f in "${SO[@]}"; do
   rm -f "$LIB/$n"; strip --strip-unneeded -o "$LIB/$n" "dlls/$f"; chmod 755 "$LIB/$n"
   diff <(symbols "$ORIG/$n") <(symbols "$LIB/$n") >&2 || { echo "symbols differ: $n" >&2; bad=1; }
 done
+n=dxvk/aarch64-windows/d3d9.dll; [ -f "$LIB/$n" ] || die "GE-Proton has no $n"
+rm -f "$LIB/$n"; install -m555 "$D3D9" "$LIB/$n"
+diff <(exports "$ORIG/$n") <(exports "$LIB/$n") >&2 || { echo "exports differ: $n" >&2; bad=1; }
 for e in "${MARKERS[@]}"; do
   f="$LIB/${e%%:*}" m="${e#*:}"
   if { strings -a "$f"; strings -a -el "$f"; } | grep -F -c -- "$m" >/dev/null; then echo "   ok    ${e%%:*}  $m"

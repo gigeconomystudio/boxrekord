@@ -68,7 +68,7 @@ jobs:
         # Proton also starts 32-bit programs, which need the 32-bit loader and C libraries (multilib).
         run: |
           printf '[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >>/etc/pacman.conf
-          pacman -Syu --noconfirm --needed lib32-glibc lib32-gcc-libs base-devel git python perl bison flex mingw-w64-gcc \
+          pacman -Syu --noconfirm --needed lib32-glibc lib32-gcc-libs base-devel git python perl bison flex mingw-w64-gcc glslang meson ninja \
             alsa-lib dbus ffmpeg fontconfig freetype2 gettext gnutls gst-plugins-base-libs \
             libglvnd libpcap libpulse libunwind libusb libx11 libxcomposite libxcursor libxext libxi \
             libxinerama libxkbcommon libxrandr mesa systemd-libs vulkan-headers vulkan-icd-loader \

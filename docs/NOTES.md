@@ -297,13 +297,18 @@ Goal: an installable package others can use on Omarchy, kept current with each r
 - Not the cause: Proton's `tabtip.exe`. A stack trace pointed to its UI Automation events, but it also froze
   without tabtip.
 
-### Open: crash in DXVK's d3d9 while tracks load (2026-12-25)
-- Seen twice on GE-Proton 11-20: write to address 8 in `DxvkImage`'s constructor. The memory allocator returned
-  null and DXVK used it without a check. Why it got no memory isn't known yet; loading tracks raises the
-  number of D3D9 devices from 2 to 8 and takes more than 1 GB.
+### Crash in DXVK's d3d9 while tracks load: patches/dxvk/0001 (2026-12-26)
+- Symptom: rekordbox disappears while tracks load. Seen twice on GE-Proton 11-20: write to address 8 in
+  `DxvkImage`'s constructor. The memory allocator returned null and DXVK used it without a check.
+- Fix: the constructor throws, D3D9 returns `D3DERR_OUTOFVIDEOMEMORY`, and rekordbox carries on.
+- Tested with DXVK builds that refuse memory for every Nth picture: unpatched crashes in the same way (N=20),
+  patched keeps playing (N=20 and N=5).
+- Why Vulkan had no memory isn't proven. Likely the computer was full: rekordbox takes 3.7 to 4 GB with the
+  two demo tracks loaded, and that did not grow over 25 s.
+- `bin/build-dxvk-d3d9` builds only `d3d9.dll`, from GE's DXVK commit with GE's own patches.
 
 ### Open: hang at startup (2026-12-25)
-- Seen 3 times on 11-20 in about 70 starts, all three in tests that also dragged tracks right after startup.
+- Seen 3 times on 11-20 in about 80 starts, all three in tests that also dragged tracks right after startup.
   16 starts without drags were fine, which is too few to say that dragging matters. In the one case that was
   examined, the main thread waited forever in `NtWaitForAlertByThreadId`. No stack of the other threads yet.
 
