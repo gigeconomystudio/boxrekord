@@ -322,6 +322,13 @@ Goal: an installable package others can use on Omarchy, kept current with each r
 - Two of those 3 were not examined. They may have been the "Audio Driver" message still open: it blocks the
   main window on purpose, can end up behind it, and the test script clicked too early (fixed 2026-12-26).
 
+### GE-Proton 11-20 check on ARM64 (2026-12-26)
+- With the full build: two decks play, 16 drags without a freeze, 8 menus without white strips, no access
+  violation in the log. The plan window, INFO window and the audio, plan and cloud preferences are drawn in
+  the right place and take clicks. Not checked: the sign-in page (needs signing out) and web pages.
+- Starting takes more memory than running: on a 16 GB Mac with other programs open, available memory fell
+  below 800 MB in one start.
+
 ## Gotchas
 - Startup news popup (`rekordboxAgent` window, 560x346, frameless) has no close button; on Windows it hides
   on blur, which doesn't arrive under Wine+Hyprland. `bin/rekordbox-dismiss-news` (started by the launcher)
