@@ -211,7 +211,7 @@ One command per GE-Proton release. Cache in `~/.cache/rbproton-build/{src,build,
    hashes; rerun is a no-op when unchanged), then swap into `GE-Proton<ver>-rekordbox`. Refuses while
    rekordbox runs from it.
 Patches in `patches/wine/` are refreshed against the GE tree (zero fuzz); MrNorm's originals (Wine 11.16+
-context) are kept in `patches/wine/upstream/`. 0002/0003/0005 still need rebasing (commented in `series`).
+context) are kept in `patches/wine/upstream/`. 0002/0003 still need rebasing (commented in `series`).
 
 **0010 is two halves.** The patch is only the unix side (`wineusb.so`); the PE side (`\\.\HCDn` device
 objects + hub IOCTLs) is `rbw-usbhcd.c`, spliced in by MrNorm's `bin/splice-usbhcd.py`. The first hand build
@@ -285,6 +285,27 @@ Goal: an installable package others can use on Omarchy, kept current with each r
   as well (tested with zink). Mesa's main branch keeps a list of buffers instead and looks fixed.
 - **Workaround:** Wine's opengl32 sends the parts as single draws. Playing one track went from about +100 MB to +1 MB a minute.
 - `tests/mesa-multidraw-leak` shows the leak without Wine or rekordbox. Drop the patch once the fixed Mesa is common.
+
+### Freeze while dragging a track: focus fight, patch 0005 (2026-12-25)
+- Symptom: the picture that follows the pointer stays on the screen, the clock stops, clicks and closing do
+  nothing, the main thread is busy. Seen on GE-Proton 11-19 and 11-20, more often with a busy processor.
+- Cause: rekordbox activates that picture, so winex11 made it a managed window. It and the main window then
+  took the focus from each other (about 11000 X events in 4 s on Hyprland), and the release of the mouse
+  button was never handled.
+- Fix: patch 0005 never lets the window manager have a topmost, layered tool popup without a caption or system
+  menu, even when it is active. Dragging a track to a deck now also works without a Hyprland window rule.
+- Not the cause: Proton's `tabtip.exe`. A stack trace pointed to its UI Automation events, but it also froze
+  without tabtip.
+
+### Open: crash in DXVK's d3d9 while tracks load (2026-12-25)
+- Seen twice on GE-Proton 11-20: write to address 8 in `DxvkImage`'s constructor. The memory allocator returned
+  null and DXVK used it without a check. Why it got no memory isn't known yet; loading tracks raises the
+  number of D3D9 devices from 2 to 8 and takes more than 1 GB.
+
+### Open: hang at startup (2026-12-25)
+- Seen 3 times on 11-20 in about 70 starts, all three in tests that also dragged tracks right after startup.
+  16 starts without drags were fine, which is too few to say that dragging matters. In the one case that was
+  examined, the main thread waited forever in `NtWaitForAlertByThreadId`. No stack of the other threads yet.
 
 ## Gotchas
 - Startup news popup (`rekordboxAgent` window, 560x346, frameless) has no close button; on Windows it hides
