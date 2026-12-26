@@ -22,7 +22,6 @@ Tested with rekordbox 7.2.20 on GE-Proton11-12:
 - **DDJ-FLX10:** partly working. On ARM64, playback, master and headphone sound, the cue button, hot cues,
   performance pads and Release FX work. Volume faders, crossfader, level meters and jog screens are not
   confirmed.
-- **Graphics memory grows while playing (seen on ARM64):** about 7 GB in 75 minutes. Quitting frees it.
 - **DDJ-FLX4:** untested on the current build.
 - Patches 0002, 0003 and 0005 are not yet rebased onto the GE-Proton tree.
 - One idle thread busy-waits in DXVK's `WaitForVBlank` (harmless, but costs power).
