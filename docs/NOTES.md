@@ -307,10 +307,20 @@ Goal: an installable package others can use on Omarchy, kept current with each r
   two demo tracks loaded, and that did not grow over 25 s.
 - `bin/build-dxvk-d3d9` builds only `d3d9.dll`, from GE's DXVK commit with GE's own patches.
 
+### White strips on menu shadows: patch 0015 (2026-12-26)
+- rekordbox shows each shadow as a 1x1 window, enlarges it (Wine fills the new area with white) and draws it
+  about 0.1 s later. winex11 then cut the fully transparent rows out of the window's shape before drawing, so
+  the white in those rows was never cleared and Hyprland kept showing it.
+- Fix: draw first, then cut. A small test program with the same order showed 37 white shadows of 60 before.
+  After: 4 of 60, and those are the program's own (it doesn't paint all of a window). In rekordbox, 20 of 20
+  menus had no white strip. Clicks on the transparent part should still go through; not tested.
+
 ### Open: hang at startup (2026-12-25)
 - Seen 3 times on 11-20 in about 80 starts, all three in tests that also dragged tracks right after startup.
   16 starts without drags were fine, which is too few to say that dragging matters. In the one case that was
   examined, the main thread waited forever in `NtWaitForAlertByThreadId`. No stack of the other threads yet.
+- Two of those 3 were not examined. They may have been the "Audio Driver" message still open: it blocks the
+  main window on purpose, can end up behind it, and the test script clicked too early (fixed 2026-12-26).
 
 ## Gotchas
 - Startup news popup (`rekordboxAgent` window, 560x346, frameless) has no close button; on Windows it hides

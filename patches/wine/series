@@ -14,4 +14,5 @@
 0012-ntdll-storage-property-block-device.patch
 0013-wininet-no-write-after-close.patch
 0014-opengl32-split-multidraw.patch
+0015-winex11-clear-before-shaping.patch
 # after the series: splice-usbhcd.py rbw-usbhcd.c (PE half of 0010)

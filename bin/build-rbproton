@@ -45,6 +45,7 @@ MARKERS=(
   "x86_64-windows/wininet.dll:RBW-ASYNC-READ"
   "x86_64-unix/opengl32.so:RBW-MULTIDRAW"
   "x86_64-unix/winex11.so:RBW-POPUP"
+  "x86_64-unix/winex11.so:RBW-SHAPE"
   "dxvk/x86_64-windows/d3d9.dll:Failed to allocate memory for image"
 )
 

@@ -35,7 +35,6 @@ Tested with rekordbox 7.2.20 on GE-Proton11-12:
   confirmed.
 - **DDJ-FLX4:** untested on the current build.
 - Patches 0002 and 0003 (sound delay) are not yet rebased onto the GE-Proton tree.
-- Menus and tooltips have white blocks where their shadows should be.
 - Rarely, rekordbox hangs at startup, seen when the processor is nearly full.
 - rekordbox uses about 4 GB of memory with two tracks loaded (measured on ARM64).
 - One idle thread busy-waits in DXVK's `WaitForVBlank` (harmless, but costs power).
