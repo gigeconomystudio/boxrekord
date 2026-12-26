@@ -277,6 +277,15 @@ Goal: an installable package others can use on Omarchy, kept current with each r
   copy and `e::` to a real FAT32 device, and start with `DBUS_SYSTEM_BUS_ADDRESS` pointing nowhere, so that Wine's
   drive detection leaves the links alone.
 
+### Graphics memory grows while playing: Mesa bug, worked around by patch 0014 (2026-12-25)
+
+- rekordbox draws its waveforms with `glMultiDrawArrays` from its own memory. Mesa's `u_vbuf_draw_vbo()` draws the parts
+  one by one and releases only the last part's 1 MB upload buffer; the others leak, about 100 MB a minute.
+- It's not specific to one driver: the Apple driver and zink both leak, in Omarchy's 26.3.0-devel; official 26.3.1 leaks
+  as well (tested with zink). Mesa's main branch keeps a list of buffers instead and looks fixed.
+- **Workaround:** Wine's opengl32 sends the parts as single draws. Playing one track went from about +100 MB to +1 MB a minute.
+- `tests/mesa-multidraw-leak` shows the leak without Wine or rekordbox. Drop the patch once the fixed Mesa is common.
+
 ## Gotchas
 - Startup news popup (`rekordboxAgent` window, 560x346, frameless) has no close button; on Windows it hides
   on blur, which doesn't arrive under Wine+Hyprland. `bin/rekordbox-dismiss-news` (started by the launcher)
