@@ -10,21 +10,21 @@
 # method comes from notable's arm64/build-libs (github.com/gigeconomystudio/notable).
 set -euo pipefail
 
-TAG=GE-Proton11-19
-WINE_SHA=7f082c6bc0fefc57c20b6081f65046a22ee8441e      # wine submodule of $TAG
+TAG=GE-Proton11-20
+WINE_SHA=1d4d61c60193012ae453001e4fe90708e13cbd49      # wine submodule of $TAG
 STAGING_SHA=6cc805ea57132eeaf44764e9213823c9b8d0d300   # wine-staging submodule of $TAG
 LLVM=llvm-mingw-20261215-ucrt-ubuntu-22.04-aarch64
 GH=https://github.com
 # file | url | sha256
 SOURCES=(
-  "ge.tar.gz|$GH/GloriousEggroll/proton-ge-custom/archive/refs/tags/$TAG.tar.gz|e6d1cf0b8ddbe7f113cc23366711746a4f0c60f485c070a990a530cfbc02f63d"
-  "wine.tar.gz|$GH/ValveSoftware/wine/archive/$WINE_SHA.tar.gz|228232c4d7dc8a889745842668c619b764166fc18c534a8b55cc89b315ce16b9"
-  "staging.tar.gz|$GH/wine-staging/wine-staging/archive/$STAGING_SHA.tar.gz|46fccc6412d5a0ac5e02047a545bba21c3db45abfa1c161119a1de2f7b8cb360"
+  "$TAG-ge.tar.gz|$GH/GloriousEggroll/proton-ge-custom/archive/refs/tags/$TAG.tar.gz|ed13297465cd0e4308d89fff146d08a78812859b2b2326c8996d768f23bbd1a2"
+  "$TAG-wine.tar.gz|$GH/ValveSoftware/wine/archive/$WINE_SHA.tar.gz|7a3a6f288405e3fe4f915c6ea918614dbf72270e2c44a6eec420804a57bc1ed9"
+  "$TAG-staging.tar.gz|$GH/wine-staging/wine-staging/archive/$STAGING_SHA.tar.gz|46fccc6412d5a0ac5e02047a545bba21c3db45abfa1c161119a1de2f7b8cb360"
   "$LLVM.tar.xz|$GH/mstorsjo/llvm-mingw/releases/download/20261215/$LLVM.tar.xz|8285046ceb5fb848bcdb8db2bdaef075725453b128ab339f8d4498140dd62eb5"
 )
 # What the patches change: Windows-side files, then Linux-side files.
 PE=(dxgi/dxgi.dll mountmgr.sys/mountmgr.sys setupapi/setupapi.dll wininet/wininet.dll wineusb.sys/wineusb.sys)
-SO=(mountmgr.sys/mountmgr.so winealsa.drv/winealsa.so wineusb.sys/wineusb.so ntdll/ntdll.so opengl32/opengl32.so)
+SO=(mountmgr.sys/mountmgr.so winealsa.drv/winealsa.so wineusb.sys/wineusb.so ntdll/ntdll.so opengl32/opengl32.so winex11.drv/winex11.so)
 # Built file : text that proves our patch is in it.
 MARKERS=(
   "aarch64-unix/mountmgr.so:RBW-REMOVABLE"
@@ -38,6 +38,7 @@ MARKERS=(
   "aarch64-unix/ntdll.so:RBW-STORAGE-BLOCK"
   "aarch64-windows/wininet.dll:RBW-ASYNC-READ"
   "aarch64-unix/opengl32.so:RBW-MULTIDRAW"
+  "aarch64-unix/winex11.so:RBW-POPUP"
 )
 
 say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
@@ -68,9 +69,9 @@ STAMP="$( { cd "$PATCHES"; grep -v '^#' series | xargs sha256sum; \
 if [ "$(cat "$WORK/prepared" 2>/dev/null)" != "$STAMP" ]; then
   say "unpacking"
   rm -rf -- "$GE" "$BLD" "$WORK/prepared"; mkdir -p "$GE/wine" "$GE/wine-staging"
-  tar -xzf "$DL/ge.tar.gz" -C "$GE" --strip-components=1
-  tar -xzf "$DL/wine.tar.gz" -C "$W" --strip-components=1
-  tar -xzf "$DL/staging.tar.gz" -C "$GE/wine-staging" --strip-components=1
+  tar -xzf "$DL/$TAG-ge.tar.gz" -C "$GE" --strip-components=1
+  tar -xzf "$DL/$TAG-wine.tar.gz" -C "$W" --strip-components=1
+  tar -xzf "$DL/$TAG-staging.tar.gz" -C "$GE/wine-staging" --strip-components=1
 
   # Run only the Wine part of GE's patch script and stop at the first patch that fails. Its git commands
   # need a full clone; the one that matters restores generated files, which are generated again below.

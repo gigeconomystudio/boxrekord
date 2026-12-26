@@ -4,7 +4,7 @@
 #0002-mmdevapi-exclusive-event-streams.patch
 #0003-winealsa-exclusive-audio.patch
 0004-winealsa-midi.patch
-#0005-winex11-popup-not-managed.patch
+0005-winex11-popup-not-managed.patch
 0006-mountmgr-removable-unknown-media.patch
 0007-mountmgr-storage-descriptor-truth.patch
 0008-setupapi-physical-device-object-name.patch

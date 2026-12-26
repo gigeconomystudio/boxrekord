@@ -46,14 +46,45 @@ With the patch, every popup in the application opens 4/4 with the window
 maximised at x = 0, and the off-screen shadow stays where the toolkit put it
 (observed at x = -4 in the X tree).
 
+
+Activated windows are managed whatever their style, and that check comes first.
+rekordbox activates the picture that follows the pointer while a track is
+dragged (WS_POPUP, WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED, no
+WS_SYSMENU). As a managed window it competes with the main window for the focus.
+Recorded on Hyprland while rekordbox hung: about 11000 X events in 4 s, with
+some 450 focus changes for each of the two windows. The main thread did nothing
+but handle them, never saw the mouse button go up, and the hang was permanent.
+Such pictures are therefore never managed, even when they are activated.
+
 ---
 --- a/dlls/winex11.drv/window.c
 +++ b/dlls/winex11.drv/window.c
-@@ -451,15 +451,39 @@
-     if ((style & WS_CAPTION) == WS_CAPTION) return TRUE;
-     /* windows with thick frame are managed */
-     if (style & WS_THICKFRAME) return TRUE;
+@@ -482,6 +482,23 @@
+     /* child windows are not managed */
+     style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
+     if ((style & (WS_CHILD|WS_POPUP)) == WS_CHILD) return FALSE;
 +    ex_style = NtUserGetWindowLongW( hwnd, GWL_EXSTYLE );
++    /* RBW-POPUP: a topmost, layered tool popup without a caption or system menu
++     * is a picture that floats over the application, even when it is activated.
++     * rekordbox activates the picture that follows the pointer while a track is
++     * dragged. As a managed window it competes with the main window for the
++     * focus: each FocusIn makes the other window ask for the focus again, more
++     * than 100 times a second, and the release of the mouse button is never
++     * handled, so rekordbox hangs for good. */
++    if ((style & (WS_POPUP | WS_SYSMENU | WS_THICKFRAME)) == WS_POPUP &&
++        (style & WS_CAPTION) != WS_CAPTION &&
++        (ex_style & (WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_APPWINDOW)) ==
++        (WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST))
++    {
++        TRACE( "RBW-POPUP %p: floating picture, not managed (style %#x ex %#x)\n",
++               hwnd, (int)style, (int)ex_style );
++        return FALSE;
++    }
+     /* activated windows are managed */
+     if (!(swp_flags & (SWP_NOACTIVATE|SWP_HIDEWINDOW))) return TRUE;
+     if (hwnd == get_active_window()) return TRUE;
+@@ -491,13 +508,36 @@
+     if (style & WS_THICKFRAME && thickframe_managed( style )) return TRUE;
      if (style & WS_POPUP)
      {
 +        /* RBW-POPUP: menus, tooltips and drop shadows are chrome, not
