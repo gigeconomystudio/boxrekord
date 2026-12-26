@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Check the controller reports in docs/devices/*.json and write the table docs/devices.md.
+
+  tools/device-reports           check the reports and rewrite docs/devices.md
+  tools/device-reports --check   check only; fail if docs/devices.md is out of date (used by CI)
+"""
+import glob, json, os, re, sys
+
+ROOT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..")
+TOP = {"schema": int, "name": str, "usb_id": str, "firmware": str, "interfaces": list, "tested": str, "arch": str,
+       "kernel": str, "rekordbox": (str, type(None)), "proton": (str, type(None)), "boxrekord": (str, type(None)),
+       "results": dict}
+PARTS = {
+    "detect": {"sound_card", "midi_port", "playback", "capture", "hid", "hid_access", "mapping", "ok"},
+    "connect": {"midi_opened", "hid_opened", "bytes_to_deck", "seconds", "running", "reported_positions", "ok"},
+    "controls": {"found", "missing", "other_controls", "not_in_mapping", "ok"},
+    "audio": {"outputs", "played", "ok"},
+}
+INTRO = """# Controllers
+
+Made from the reports in `docs/devices/` by `tools/device-reports`; don't edit it by hand.
+To add yours, see [testing a controller](testing-controllers.md).
+
+| Controller | Detected | rekordbox connects | Controls | Sound | Tested with |
+|---|---|---|---|---|---|
+"""
+
+
+def problems(path):
+    try:
+        with open(path) as f:
+            d = json.load(f)
+    except ValueError as e:
+        return [f"not valid JSON: {e}"], None
+    if not isinstance(d, dict):
+        return ["not a report"], None
+    bad = [f"missing or wrong type: {k}" for k, t in TOP.items() if not isinstance(d.get(k), t)]
+    bad += [f"unexpected field: {k}" for k in d if k not in TOP]      # keeps private details out as well
+    if bad:
+        return bad, None
+    if d["schema"] != 1:
+        bad.append("unknown schema")
+    if not re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{4}", d["usb_id"]):
+        bad.append("usb_id must look like 2b73:0041")
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d", d["tested"]):
+        bad.append("tested must be a date")
+    if os.path.basename(path) != re.sub(r"[^A-Za-z0-9-]+", "-", d["name"]).strip("-") + ".json":
+        bad.append("file name does not match the controller name")
+    if re.search(r"/home/|/Users/|[\w.]+@[\w.]+\.\w", json.dumps(d)):
+        bad.append("contains a home folder path or an email address")
+    for part, r in d["results"].items():
+        if part not in PARTS or not isinstance(r, dict):
+            bad.append(f"unknown result: {part}")
+        else:
+            bad += [f"{part}: unexpected field {k}" for k in r if k not in PARTS[part]]
+            if not isinstance(r.get("ok"), (bool, type(None))):
+                bad.append(f"{part}: ok must be true, false or null")
+    return bad, d
+
+
+def cell(d, part):
+    r = d["results"].get(part)
+    if not r or r.get("ok") is None:
+        return "–"
+    text = "yes" if r["ok"] else "**no**"
+    if part == "controls":
+        n = len(r.get("found", []))
+        text = f"{n} of {n + len(r.get('missing', []))}"
+    return text
+
+
+def clean(text):
+    return re.sub(r"[|<>`\[\]\n]", " ", str(text))
+
+
+def main():
+    check, failed, rows = "--check" in sys.argv[1:], False, []
+    for path in sorted(glob.glob(os.path.join(ROOT, "docs/devices/*.json"))):
+        bad, d = problems(path)
+        for b in bad:
+            print(f"{os.path.basename(path)}: {b}", file=sys.stderr)
+        failed = failed or bool(bad)
+        if d and not bad:
+            rows.append(f"| {clean(d['name'])} | " + " | ".join(cell(d, p) for p in ("detect", "connect", "controls", "audio")) +
+                        f" | rekordbox {clean(d['rekordbox'])}, {clean(d['proton'])}, {d['tested']} |\n")
+    table, out = INTRO + "".join(rows), os.path.join(ROOT, "docs/devices.md")
+    old = open(out).read() if os.path.exists(out) else ""
+    if check and table != old:
+        print("docs/devices.md is out of date; run tools/device-reports", file=sys.stderr)
+        failed = True
+    if not check and not failed:
+        with open(out, "w") as f:
+            f.write(table)
+    print(f"{len(rows)} good report(s)")
+    sys.exit(failed)
+
+
+if __name__ == "__main__":
+    main()

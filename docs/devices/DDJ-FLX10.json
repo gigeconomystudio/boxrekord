@@ -1,0 +1,93 @@
+{
+  "schema": 1,
+  "name": "DDJ-FLX10",
+  "usb_id": "2b73:0041",
+  "firmware": "0114",
+  "interfaces": [
+    "01/01",
+    "01/02",
+    "01/02",
+    "01/01",
+    "01/03",
+    "03/00"
+  ],
+  "tested": "2026-12-25",
+  "arch": "aarch64",
+  "kernel": "7.3.0",
+  "rekordbox": "7.3.0",
+  "proton": "GE-Proton11-19-aarch64-rekordbox",
+  "boxrekord": "343044c",
+  "results": {
+    "audio": {
+      "ok": true,
+      "outputs": 4,
+      "played": [
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    "connect": {
+      "midi_opened": true,
+      "hid_opened": true,
+      "bytes_to_deck": 11539,
+      "seconds": 45,
+      "running": true,
+      "reported_positions": [
+        "CFXParameterCH1",
+        "CFXParameterCH2",
+        "CFXParameterCH3",
+        "CFXParameterCH4",
+        "ChannelFader (deck 1)",
+        "ChannelFader (deck 2)",
+        "ChannelFader (deck 3)",
+        "ChannelFader (deck 4)",
+        "CrossFader",
+        "EQHigh (deck 1)",
+        "EQHigh (deck 2)",
+        "EQHigh (deck 3)",
+        "EQHigh (deck 4)",
+        "EQLow (deck 1)",
+        "EQLow (deck 2)",
+        "EQLow (deck 3)",
+        "EQLow (deck 4)",
+        "EQMid (deck 1)",
+        "EQMid (deck 2)",
+        "EQMid (deck 3)",
+        "EQMid (deck 4)",
+        "FX1-1",
+        "Gain (deck 1)",
+        "Gain (deck 2)",
+        "Gain (deck 3)",
+        "Gain (deck 4)",
+        "MicEQHigh",
+        "MicEQLow",
+        "SamplerVolume",
+        "TempoSlider (deck 1)",
+        "TempoSlider (deck 2)",
+        "TempoSlider (deck 3)",
+        "TempoSlider (deck 4)"
+      ],
+      "ok": true
+    },
+    "detect": {
+      "sound_card": true,
+      "midi_port": true,
+      "playback": {
+        "channels": 4,
+        "rates": "44100",
+        "format": "S24_3LE"
+      },
+      "capture": {
+        "channels": 10,
+        "rates": "44100",
+        "format": "S24_3LE"
+      },
+      "hid": true,
+      "hid_access": true,
+      "mapping": true,
+      "ok": true
+    }
+  }
+}
