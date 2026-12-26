@@ -65,8 +65,10 @@ jobs:
       RBPROTON_CACHE: /build/cache
     steps:
       - name: Install build tools
+        # Proton also starts 32-bit programs, which need the 32-bit loader and C libraries (multilib).
         run: |
-          pacman -Syu --noconfirm --needed base-devel git python perl bison flex mingw-w64-gcc \
+          printf '[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >>/etc/pacman.conf
+          pacman -Syu --noconfirm --needed lib32-glibc lib32-gcc-libs base-devel git python perl bison flex mingw-w64-gcc \
             alsa-lib dbus ffmpeg fontconfig freetype2 gettext gnutls gst-plugins-base-libs \
             libglvnd libpcap libpulse libunwind libusb libx11 libxcomposite libxcursor libxext libxi \
             libxinerama libxkbcommon libxrandr mesa systemd-libs vulkan-headers vulkan-icd-loader \
@@ -90,6 +92,7 @@ jobs:
 
   publish:
     needs: [check, build]
+    if: github.ref == 'refs/heads/main'   # a run on another branch only builds and tests
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -117,7 +120,7 @@ jobs:
 
   report:
     needs: [check, build, publish]
-    if: always() && needs.check.outputs.tag != '' && (needs.build.result == 'failure' || needs.publish.result == 'failure')
+    if: always() && github.ref == 'refs/heads/main' && needs.check.outputs.tag != '' && (needs.build.result == 'failure' || needs.publish.result == 'failure')
     runs-on: ubuntu-latest
     permissions:
       issues: write
