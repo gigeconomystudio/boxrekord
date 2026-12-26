@@ -23,7 +23,7 @@ SOURCES=(
   "$LLVM.tar.xz|$GH/mstorsjo/llvm-mingw/releases/download/20261215/$LLVM.tar.xz|8285046ceb5fb848bcdb8db2bdaef075725453b128ab339f8d4498140dd62eb5"
 )
 # What the patches change: Windows-side files, then Linux-side files.
-PE=(dxgi/dxgi.dll mountmgr.sys/mountmgr.sys setupapi/setupapi.dll wineusb.sys/wineusb.sys)
+PE=(dxgi/dxgi.dll mountmgr.sys/mountmgr.sys setupapi/setupapi.dll wininet/wininet.dll wineusb.sys/wineusb.sys)
 SO=(mountmgr.sys/mountmgr.so winealsa.drv/winealsa.so wineusb.sys/wineusb.so ntdll/ntdll.so)
 # Built file : text that proves our patch is in it.
 MARKERS=(
@@ -36,6 +36,7 @@ MARKERS=(
   "aarch64-unix/wineusb.so:RBW-USBHCD"
   "aarch64-windows/wineusb.sys:RBW-USBHCD"
   "aarch64-unix/ntdll.so:RBW-STORAGE-BLOCK"
+  "aarch64-windows/wininet.dll:RBW-ASYNC-READ"
 )
 
 say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
