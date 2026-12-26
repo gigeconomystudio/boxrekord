@@ -258,18 +258,24 @@ Goal: an installable package others can use on Omarchy, kept current with each r
   stdout to a file (proton run doesn't pass the console through).
 - Still to verify with an entitled plan: model download, hdemucs ops on DML, real-time 2/4-deck load.
 
-### Startup crash with an export drive (ARM64, 2026-12-25): OPEN
+### Random startup crash with an export drive: Wine bug, patch 0013 (2026-12-25)
 
-- Fault at `rekordbox.exe+0x280e9ed` (7.3.0), in the DeviceSQL code that opens the drive's database. The field at
-  `0x148` of a 0x160-byte object holds junk such as `0x13d`. Two crash dumps, a day apart, are identical.
-- It happens on some launches only, and leaves `PIONEER/rekordbox/brokendb` on the drive. That marker is what makes
-  the next launch report a corrupted library; the database files themselves were intact.
-- Not uninitialised memory: the only constructor (`0x14280caac`) always sets the field, and
-  `PROTON_HEAP_ZERO_MEMORY=1` still crashed (1 of 5 launches, against 2 of 3 without it, too few to compare).
-  Freed memory or a race between threads is more likely.
-- To reproduce without risking a drive: copy its `PIONEER` folder, link `dosdevices/e:` to the copy and `e::` to a
-  real FAT32 device, and start with `DBUS_SYSTEM_BUS_ADDRESS` pointing nowhere, so that Wine's drive detection
-  leaves the links alone.
+- **Cause:** rekordbox (`rb::WebInputStreamEx`) starts a background read with `InternetReadFileEx`, stops waiting, closes the
+  handle and frees the object. Wine's wininet kept the pointers, and its worker thread wrote the byte count
+  into freed memory later. Any code that reuses that memory can be hit.
+- **What we saw:** the count (`0x122` or `0x13d`, the size of a web reply) landed in the DeviceSQL object of the export
+  drive, 23 ms after that object was created with a correct 0. rekordbox then crashed at `rekordbox.exe+0x280e9ed`
+  (7.3.0) when it opened the drive's database.
+- The crash leaves `PIONEER/rekordbox/brokendb` on the drive. That marker makes the next launch report a corrupted
+  library and offer to delete it, although the database files are intact.
+- **Fix:** wininet reads into its own buffer and passes the result on only while the handle is open, under the
+  lock that closing it takes. `tests/wininet-late-write` shows the bug on demand.
+- **Result:** 20 of 20 launches were clean with the patch, against 12 crashes in 44 launches without it.
+- Seen on ARM64 only so far, but the Wine code is the same on x86_64.
+- Dead ends: `PROTON_HEAP_ZERO_MEMORY=1` and the FEX settings for memory ordering, x87 and the disk cache all still crashed.
+- To test with a drive's files without risking the drive: copy its `PIONEER` folder, link `dosdevices/e:` to the
+  copy and `e::` to a real FAT32 device, and start with `DBUS_SYSTEM_BUS_ADDRESS` pointing nowhere, so that Wine's
+  drive detection leaves the links alone.
 
 ## Gotchas
 - Startup news popup (`rekordboxAgent` window, 560x346, frameless) has no close button; on Windows it hides

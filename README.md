@@ -22,10 +22,6 @@ Tested with rekordbox 7.2.20 on GE-Proton11-12:
 - **DDJ-FLX10:** partly working. On ARM64, playback, master and headphone sound, the cue button, hot cues,
   performance pads and Release FX work. Volume faders, crossfader, level meters and jog screens are not
   confirmed.
-- **Startup crash with an export drive plugged in (seen on ARM64):** rekordbox can crash about 5 seconds after its
-  window opens, on some launches. It then marks the drive's library as damaged and offers to delete it at the
-  next start: **decline**, and back up the drive's `PIONEER` folder first. Until this is fixed, start
-  rekordbox without the drive.
 - **Graphics memory grows while playing (seen on ARM64):** about 7 GB in 75 minutes. Quitting frees it.
 - **DDJ-FLX4:** untested on the current build.
 - Patches 0002, 0003 and 0005 are not yet rebased onto the GE-Proton tree.
