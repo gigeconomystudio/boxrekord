@@ -53,10 +53,12 @@ Apple Silicon ones, the launcher also needs `userpages`, to give Wine 4K pages.
 | `bin/build-rbproton-arm64` | The same for ARM64, run on an ARM64 computer. Installs `GE-Proton<ver>-aarch64-rekordbox`. |
 | `bin/rekordbox-unjam-watch` | Watcher started by the launcher: runs `--unjam` when a monitor is added or removed. |
 | `bin/rekordbox-dismiss-news` | Closes the startup news popup. |
+| `bin/rekordbox-decktest` | Tests a DJ controller and writes a report you can send as a pull request. |
 | `patches/wine/` | The Wine patch series (`series`), rebased to apply with zero fuzz. Originals are in `upstream/`. |
 | `system/` | udev rules and a modprobe config, installed as root by `system/install.sh`. |
 | `desktop/` | Desktop menu entry. |
 | `tools/` | Windows-side diagnostics (USB drive detection, ML runtime, window list). Build with MinGW. |
+| `docs/devices.md` | Which controllers were tested, and the results. |
 | `docs/NOTES.md` | Everything learned so far: causes, measurements and fixes. |
 
 ## Quick start
@@ -79,6 +81,11 @@ Apple Silicon ones, the launcher also needs `userpages`, to give Wine 4K pages.
 
 **Never let rekordbox update controller firmware through this setup.** The launcher disables the
 firmware update service on every launch; decline any update prompt you still see.
+
+## Test your controller
+
+Plug it in and run `bin/rekordbox-decktest`. It finds the controller, checks everything it can by itself, and
+ticks off each control as you move it. See [testing a controller](docs/testing-controllers.md).
 
 ## Building the diagnostic tools
 
