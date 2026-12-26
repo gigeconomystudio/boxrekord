@@ -1,0 +1,97 @@
+wininet: Don't write a background read's result after the handle is closed.
+
+InternetReadFile and InternetReadFileEx on an asynchronous handle keep pointers to the application's buffer
+and byte count. If the application closed the handle and freed them while the read was still running, the
+worker thread wrote to freed memory. rekordbox does this at startup: the byte count of a web reply landed in
+the DeviceSQL object for a USB drive, and rekordbox crashed (rekordbox.exe+0x280e9ed in 7.3.0).
+
+diff -u -r a/dlls/wininet/http.c b/dlls/wininet/http.c
+--- a/dlls/wininet/http.c
++++ b/dlls/wininet/http.c
+@@ -3155,6 +3155,7 @@
+     read_file_task_t *task = (read_file_task_t*)hdr;
+     http_request_t *req = (http_request_t*)task->hdr.hdr;
+     DWORD res = ERROR_SUCCESS, read = task->read_pos, complete_arg = 0;
++    char *data = NULL;
+ 
+     TRACE("req %p buf %p size %lu read_pos %lu ret_read %p\n", req, task->buf, task->size, task->read_pos, task->ret_read);
+ 
+@@ -3171,8 +3172,10 @@
+ 
+     if(task->buf) {
+         DWORD read_bytes;
+-        while (read < task->size) {
+-            res = HTTPREQ_Read(req, (char*)task->buf + read, task->size - read, &read_bytes, TRUE);
++        if (read < task->size && !(data = malloc(task->size - read)))
++            res = ERROR_OUTOFMEMORY;
++        while (data && read < task->size) {
++            res = HTTPREQ_Read(req, data + read - task->read_pos, task->size - read, &read_bytes, TRUE);
+             if (res != ERROR_SUCCESS || !read_bytes)
+                 break;
+             read += read_bytes;
+@@ -3190,8 +3193,9 @@
+ 
+     TRACE("res %lu read %lu\n", res, read);
+ 
+-    if(task->ret_read)
+-        *task->ret_read = read;
++    deliver_async_read(&req->hdr, (char*)task->buf + task->read_pos, data, data ? read - task->read_pos : 0,
++                       task->ret_read, read);
++    free(data);
+ 
+     /* FIXME: We should report bytes transferred before decoding content. */
+     INTERNET_SendCallback(&req->hdr, req->hdr.dwContext, INTERNET_STATUS_RESPONSE_RECEIVED, &read, sizeof(read));
+diff -u -r a/dlls/wininet/internet.c b/dlls/wininet/internet.c
+--- a/dlls/wininet/internet.c
++++ b/dlls/wininet/internet.c
+@@ -219,13 +219,38 @@
+     return info;
+ }
+ 
++/* Pass the result of a background read to the application. Once it has closed the handle, it may have
++ * freed the buffer and the byte count, so leave them alone. */
++BOOL deliver_async_read( object_header_t *hdr, void *buf, const void *data, DWORD size, DWORD *ret_read, DWORD read )
++{
++    BOOL valid;
++
++    EnterCriticalSection( &WININET_cs );
++    if((valid = hdr->valid_handle)) {
++        if(size)
++            memcpy(buf, data, size);
++        if(ret_read)
++            *ret_read = read;
++    }
++    LeaveCriticalSection( &WININET_cs );
++
++    if(!valid)
++        TRACE("RBW-ASYNC-READ: handle %p was closed, dropping %lu bytes\n", hdr->hInternet, size);
++    return valid;
++}
++
+ static void invalidate_handle(object_header_t *info)
+ {
+     object_header_t *child, *next;
+ 
+-    if(!info->valid_handle)
++    /* The lock makes sure that a background read is not writing to the application's memory; see deliver_async_read. */
++    EnterCriticalSection( &WININET_cs );
++    if(!info->valid_handle) {
++        LeaveCriticalSection( &WININET_cs );
+         return;
++    }
+     info->valid_handle = FALSE;
++    LeaveCriticalSection( &WININET_cs );
+ 
+     /* Free all children as native does */
+     LIST_FOR_EACH_ENTRY_SAFE( child, next, &info->children, object_header_t, entry )
+diff -u -r a/dlls/wininet/internet.h b/dlls/wininet/internet.h
+--- a/dlls/wininet/internet.h
++++ b/dlls/wininet/internet.h
+@@ -368,6 +368,7 @@
+ void *alloc_object(object_header_t*,const object_vtbl_t*,size_t);
+ object_header_t *get_handle_object( HINTERNET hinternet );
+ object_header_t *WININET_AddRef( object_header_t *info );
++BOOL deliver_async_read( object_header_t *hdr, void *buf, const void *data, DWORD size, DWORD *ret_read, DWORD read );
+ BOOL WININET_Release( object_header_t *info );
+ 
+ DWORD INET_QueryOption(object_header_t*,DWORD,void*,DWORD*,BOOL);

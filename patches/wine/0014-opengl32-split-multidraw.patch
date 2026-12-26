@@ -1,0 +1,41 @@
+opengl32: Split glMultiDrawArrays, to avoid a memory leak in Mesa.
+
+Mesa's u_vbuf_draw_vbo() kept only the last draw's list of upload buffers to release (seen in 26.3.0-devel and
+26.3.1, fixed in Mesa's main branch, checked on 2026-12-25). rekordbox draws its waveforms with glMultiDrawArrays
+from client memory, so graphics memory grew by about 100 MB a minute while playing. Drop this patch once the
+fixed Mesa is common.
+
+--- a/dlls/opengl32/unix_thunks.c
++++ b/dlls/opengl32/unix_thunks.c
+@@ -15711,12 +15711,30 @@
+     return STATUS_SUCCESS;
+ }
+ 
++/* RBW-MULTIDRAW: Mesa 26.3 draws the parts of a multi-draw from client memory one by one, but releases only
++ * the last part's upload buffer. The others leak, about 100 MB a minute with rekordbox's waveform. Single
++ * draws don't leak. (gl_DrawID stays 0 this way; rekordbox doesn't use it.) */
++static void multi_draw_arrays( const struct opengl_funcs *funcs, GLenum mode, const GLint *first,
++                               const GLsizei *count, GLsizei drawcount )
++{
++    static const char marker[] __attribute__((used)) = "RBW-MULTIDRAW";
++    GLsizei i;
++
++    for (i = 0; i < drawcount; i++) if (first[i] < 0 || count[i] < 0) break;
++    if (!funcs->p_glDrawArrays || drawcount <= 0 || i < drawcount)  /* let the driver report errors */
++    {
++        funcs->p_glMultiDrawArrays( mode, first, count, drawcount );
++        return;
++    }
++    for (i = 0; i < drawcount; i++) if (count[i]) funcs->p_glDrawArrays( mode, first[i], count[i] );
++}
++
+ static NTSTATUS ext_glMultiDrawArrays( void *args )
+ {
+     struct glMultiDrawArrays_params *params = args;
+     const struct opengl_funcs *funcs = params->teb->glTable;
+     if (!funcs->p_glMultiDrawArrays) return STATUS_NOT_IMPLEMENTED;
+-    funcs->p_glMultiDrawArrays( params->mode, params->first, params->count, params->drawcount );
++    multi_draw_arrays( funcs, params->mode, params->first, params->count, params->drawcount );
+     set_context_attribute( params->teb, -1 /* unsupported */, NULL, 0 );
+     return STATUS_SUCCESS;
+ }

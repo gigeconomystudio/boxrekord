@@ -3,8 +3,19 @@
 Run the Windows build of rekordbox 7 under a patched GE-Proton, without the Steam client.
 
 > **Work in progress.** This is pre-release: there is no v1 yet. The library, playback and USB export
-> drives work; DJ controller support is still being built. **DDJ-FLX10 support does not work yet**,
+> drives work; DJ controller support is still being built. **DDJ-FLX10 support is only partly working**,
 > and v1 will wait for it.
+
+![rekordbox playing two demo tracks in a window on the Omarchy desktop](docs/screenshots/desktop.png)
+
+<details>
+<summary>With the mixer open</summary>
+
+![rekordbox with the mixer open between the two decks](docs/screenshots/desktop-mixer.png)
+
+</details>
+
+rekordbox 7.3.0 on an M1 MacBook Air with Omarchy, playing the demo tracks it comes with.
 
 ## What works
 
@@ -19,11 +30,19 @@ Tested with rekordbox 7.2.20 on GE-Proton11-12:
 
 ## Known gaps
 
-- **DDJ-FLX10:** not working yet (MIDI authentication, USB host-controller validation, jog screens).
+- **DDJ-FLX10:** partly working. On ARM64, playback, master and headphone sound, the cue button, hot cues,
+  performance pads and Release FX work. Volume faders, crossfader, level meters and jog screens are not
+  confirmed.
 - **DDJ-FLX4:** untested on the current build.
 - Patches 0002, 0003 and 0005 are not yet rebased onto the GE-Proton tree.
 - One idle thread busy-waits in DXVK's `WaitForVBlank` (harmless, but costs power).
 - STEMS is untested.
+
+## ARM64 and Apple Silicon
+
+Tested with rekordbox 7.3.0 and GE-Proton11-19 on an M1 MacBook Air (Omarchy). Use the same steps as below,
+but build with `bin/build-rbproton-arm64`, which downloads what it needs. On kernels with 16K pages, such as
+Apple Silicon ones, the launcher also needs `userpages`, to give Wine 4K pages.
 
 ## Layout
 
@@ -31,6 +50,7 @@ Tested with rekordbox 7.2.20 on GE-Proton11-12:
 |---|---|
 | `bin/rekordbox` | Launcher. Picks the newest patched GE-Proton and the newest installed rekordbox. `--install X.exe` runs an installer, `--run CMD` runs a command in the prefix, `--unjam` recovers off-screen dialogs. |
 | `bin/build-rbproton` | Builds `GE-Proton<ver>-rekordbox` from a GE-Proton release plus `patches/wine`, then verifies the patches landed. |
+| `bin/build-rbproton-arm64` | The same for ARM64, run on an ARM64 computer. Installs `GE-Proton<ver>-aarch64-rekordbox`. |
 | `bin/rekordbox-unjam-watch` | Watcher started by the launcher: runs `--unjam` when a monitor is added or removed. |
 | `bin/rekordbox-dismiss-news` | Closes the startup news popup. |
 | `patches/wine/` | The Wine patch series (`series`), rebased to apply with zero fuzz. Originals are in `upstream/`. |

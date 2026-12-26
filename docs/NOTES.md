@@ -258,6 +258,34 @@ Goal: an installable package others can use on Omarchy, kept current with each r
   stdout to a file (proton run doesn't pass the console through).
 - Still to verify with an entitled plan: model download, hdemucs ops on DML, real-time 2/4-deck load.
 
+### Random startup crash with an export drive: Wine bug, patch 0013 (2026-12-25)
+
+- **Cause:** rekordbox (`rb::WebInputStreamEx`) starts a background read with `InternetReadFileEx`, stops waiting, closes the
+  handle and frees the object. Wine's wininet kept the pointers, and its worker thread wrote the byte count
+  into freed memory later. Any code that reuses that memory can be hit.
+- **What we saw:** the count (`0x122` or `0x13d`, the size of a web reply) landed in the DeviceSQL object of the export
+  drive, 23 ms after that object was created with a correct 0. rekordbox then crashed at `rekordbox.exe+0x280e9ed`
+  (7.3.0) when it opened the drive's database.
+- The crash leaves `PIONEER/rekordbox/brokendb` on the drive. That marker makes the next launch report a corrupted
+  library and offer to delete it, although the database files are intact.
+- **Fix:** wininet reads into its own buffer and passes the result on only while the handle is open, under the
+  lock that closing it takes. `tests/wininet-late-write` shows the bug on demand.
+- **Result:** 20 of 20 launches were clean with the patch, against 12 crashes in 44 launches without it.
+- Seen on ARM64 only so far, but the Wine code is the same on x86_64.
+- Dead ends: `PROTON_HEAP_ZERO_MEMORY=1` and the FEX settings for memory ordering, x87 and the disk cache all still crashed.
+- To test with a drive's files without risking the drive: copy its `PIONEER` folder, link `dosdevices/e:` to the
+  copy and `e::` to a real FAT32 device, and start with `DBUS_SYSTEM_BUS_ADDRESS` pointing nowhere, so that Wine's
+  drive detection leaves the links alone.
+
+### Graphics memory grows while playing: Mesa bug, worked around by patch 0014 (2026-12-25)
+
+- rekordbox draws its waveforms with `glMultiDrawArrays` from its own memory. Mesa's `u_vbuf_draw_vbo()` draws the parts
+  one by one and releases only the last part's 1 MB upload buffer; the others leak, about 100 MB a minute.
+- It's not specific to one driver: the Apple driver and zink both leak, in Omarchy's 26.3.0-devel; official 26.3.1 leaks
+  as well (tested with zink). Mesa's main branch keeps a list of buffers instead and looks fixed.
+- **Workaround:** Wine's opengl32 sends the parts as single draws. Playing one track went from about +100 MB to +1 MB a minute.
+- `tests/mesa-multidraw-leak` shows the leak without Wine or rekordbox. Drop the patch once the fixed Mesa is common.
+
 ## Gotchas
 - Startup news popup (`rekordboxAgent` window, 560x346, frameless) has no close button; on Windows it hides
   on blur, which doesn't arrive under Wine+Hyprland. `bin/rekordbox-dismiss-news` (started by the launcher)
