@@ -61,6 +61,6 @@ package() {
   install -Dm644 system/*.rules -t "$pkgdir/usr/lib/udev/rules.d"
   install -Dm644 system/rekordbox-snd-seq-dummy.conf -t "$pkgdir/usr/lib/modprobe.d"
   install -Dm644 desktop/rekordbox-proton.desktop -t "$pkgdir/usr/share/applications"
-  install -Dm644 README.md docs/*.md -t "$pkgdir/usr/share/doc/$pkgname"
+  install -Dm644 README.md CHANGELOG.md docs/*.md -t "$pkgdir/usr/share/doc/$pkgname"
   install -Dm644 LICENSE NOTICE -t "$pkgdir/usr/share/licenses/$pkgname"
 }
