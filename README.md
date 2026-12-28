@@ -109,9 +109,10 @@ The other tools build the same way; `rbmlcheck.c` uses the headers in `tools/inc
 
 ## Follow along
 
-Pictures and news from Gig Economy: [gigeconomy.art](https://gigeconomy.art), [X](https://x.com/gigeconomyart),
-[Instagram](https://www.instagram.com/gigeconomystudio/) and
-[SoundCloud](https://soundcloud.com/gigeconomy). For problems and
+By Gig Economy/Eric Michaud: [gigeconomy.art](https://gigeconomy.art), [X](https://x.com/gigeconomyart),
+[Instagram](https://www.instagram.com/gigeconomystudio/) and [SoundCloud](https://soundcloud.com/gigeconomy).
+
+For problems and
 controller reports, please use [GitHub issues](https://github.com/gigeconomystudio/boxrekord/issues).
 
 ## Credits
