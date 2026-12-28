@@ -104,6 +104,11 @@ x86_64-w64-mingw32-gcc -O2 -o tools/rbdevcheck.exe tools/rbdevcheck.c -lsetupapi
 
 The other tools build the same way; `rbmlcheck.c` uses the headers in `tools/include`.
 
+## Follow along
+
+Pictures and news: [@gigeconomystudio on Instagram](https://www.instagram.com/gigeconomystudio/). For problems and
+controller reports, please use [GitHub issues](https://github.com/gigeconomystudio/boxrekord/issues).
+
 ## Credits
 
 Several Wine patches and the USB host-controller work build on
