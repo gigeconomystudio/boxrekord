@@ -66,6 +66,7 @@ Apple Silicon ones, the launcher also needs `userpages`, to give Wine 4K pages.
 | `packaging/aur/` | Arch package (`boxrekord-git`). |
 | `tools/` | Windows-side diagnostics (USB drive detection, ML runtime, window list). Build with MinGW. |
 | `docs/devices.md` | Which controllers were tested, and the results. |
+| `CHANGELOG.md` | What changed in each release. |
 | `docs/NOTES.md` | Everything learned so far: causes, measurements and fixes. |
 
 ## Quick start
