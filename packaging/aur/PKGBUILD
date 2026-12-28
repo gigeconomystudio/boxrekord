@@ -1,4 +1,4 @@
-# Maintainer: gigeconomystudio <368702741+gigeconomystudio@users.noreply.github.com>
+# Maintainer: Eric Michaud / Gig Economy <368702741+gigeconomystudio@users.noreply.github.com>
 #
 # Installs the launcher, device rules and build scripts. It contains neither rekordbox nor Proton:
 # each user adds those afterwards, see boxrekord.install.
