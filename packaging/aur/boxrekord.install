@@ -1,0 +1,11 @@
+post_install() {
+  cat <<'EOF'
+rekordbox and Proton are not included. As your normal user:
+  1. x86_64: download the .tar.gz from https://github.com/gigeconomystudio/boxrekord/releases and run
+       rbproton-release install FILE.tar.gz
+     ARM64: run build-rbproton-arm64
+  2. rekordbox --install ~/Downloads/YOUR_REKORDBOX_INSTALLER.exe
+  3. Plug the controller in again, then start rekordbox from the app menu.
+Never install controller firmware through Wine.
+EOF
+}
