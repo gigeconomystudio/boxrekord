@@ -1,6 +1,7 @@
 # Every hour: if GE-Proton has a release that boxrekord has not been released for yet, apply
-# patches/wine to it, build, test and publish. If a step fails, nothing is published and an issue is
-# opened. Run it by hand to publish the current patches again for the same GE-Proton.
+# patches/wine to it, build and test. Nothing is published here: a good build is kept for 90 days and
+# an issue says how to release it; a failed one opens an issue too. Run it by hand to build the
+# current patches again for the same GE-Proton.
 name: release
 on:
   schedule:
@@ -20,6 +21,7 @@ jobs:
     permissions:
       contents: read
       actions: write
+      issues: read
     outputs:
       tag: ${{ steps.find.outputs.tag }}
       release: ${{ steps.find.outputs.release }}
@@ -43,10 +45,15 @@ jobs:
           last="$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name' |
             sed -n "s/^$tag-r\([0-9]*\)$/\1/p" | sort -n | tail -n1)"
           if [[ -n "$last" && "$MANUAL" != true ]]; then echo "$tag-r$last is already published"; exit 0; fi
-          # One failure report per GE-Proton release; run by hand after fixing it.
-          if [[ "$MANUAL" != true ]] && gh issue list --state open --search "in:title \"$tag\"" --json title \
-            --jq '.[].title' | grep -qxF "Release for $tag failed"; then
-            echo "$tag failed before and its issue is still open"; exit 0
+          # One report per GE-Proton release; run by hand to build it again.
+          if [[ "$MANUAL" != true ]]; then
+            titles="$(gh issue list --state all --limit 1000 --json title,state --jq '.[] | "\(.state) \(.title)"')"
+            if grep -qxF "OPEN Release for $tag failed" <<<"$titles"; then
+              echo "$tag failed before and its issue is still open"; exit 0
+            fi
+            if grep -qE "^(OPEN|CLOSED) $tag is built and ready to release$" <<<"$titles"; then
+              echo "$tag is already built and waiting to be released"; exit 0
+            fi
           fi
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
           echo "release=$tag-r$(( ${last:-0} + 1 ))" >>"$GITHUB_OUTPUT"
@@ -84,43 +91,52 @@ jobs:
           name: dist
           path: dist
           if-no-files-found: error
+          retention-days: 90
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: logs
           path: /build/cache/logs
 
-  publish:
+  ready:
     needs: [check, build]
     if: github.ref == 'refs/heads/main'   # a run on another branch only builds and tests
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      issues: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TAG: ${{ needs.check.outputs.tag }}
       RELEASE: ${{ needs.check.outputs.release }}
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: dist
       - run: |
-          cat >notes.md <<EOF
+          title="$TAG is built and ready to release"
+          cat >body.md <<EOF
+          Every patch applied and a Windows program starts. rekordbox itself was not tested with this
+          version. The build is kept for 90 days. To release it:
+
+          \`\`\`bash
+          gh run download $GITHUB_RUN_ID -R $GH_REPO -n dist -D dist
+          cat >notes.md <<'NOTES'
           The rekordbox Wine patches from this commit, built for $TAG (x86_64).
 
           Install: \`bin/rbproton-release install boxrekord-$TAG-x86_64.tar.gz\`
 
-          Built automatically. The build checked that every patch applied and that a Windows program
-          starts. rekordbox itself was not tested with this version.
-          EOF
-          gh release create "$RELEASE" dist/* --target "$GITHUB_SHA" --prerelease \
+          The build checked that every patch applied and that a Windows program starts. rekordbox itself
+          was not tested with this version.
+          NOTES
+          gh release create $RELEASE dist/* -R $GH_REPO --target $GITHUB_SHA --prerelease \\
             --title "boxrekord for $TAG (${RELEASE##*-})" --notes-file notes.md
+          \`\`\`
+          EOF
+          open="$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n1)"
+          if [[ -n "$open" ]]; then gh issue edit "$open" --body-file body.md
+          else gh issue create --title "$title" --body-file body.md; fi
 
   report:
-    needs: [check, build, publish]
-    if: always() && github.ref == 'refs/heads/main' && needs.check.outputs.tag != '' && (needs.build.result == 'failure' || needs.publish.result == 'failure')
+    needs: [check, build, ready]
+    if: always() && github.ref == 'refs/heads/main' && needs.check.outputs.tag != '' && (needs.build.result == 'failure' || needs.ready.result == 'failure')
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -133,7 +149,7 @@ jobs:
           title="Release for $TAG failed"
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           if ! gh issue list --state open --json title --jq '.[].title' | grep -qxF "$title"; then
-            gh issue create --title "$title" --body "Nothing was published. Log: $url
+            gh issue create --title "$title" --body "Nothing is ready to release. Log: $url
 
           After fixing it, run the release workflow by hand and close this issue."
           fi
