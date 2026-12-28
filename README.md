@@ -1,6 +1,10 @@
 # boxrekord
 
-Run the Windows build of rekordbox 7 under a patched GE-Proton, without the Steam client.
+Run rekordbox 7 on Linux. boxrekord starts your own copy of the Windows version with a patched
+[GE-Proton](https://github.com/GloriousEggroll/proton-ge-custom) (Wine), without the Steam client.
+
+It is made for [Omarchy](https://omarchy.org) (Arch Linux with Hyprland on Wayland, sound through PipeWire) and
+runs on x86_64 PCs and on ARM64, such as an M1 MacBook Air with Linux. rekordbox itself is not included.
 
 > **Work in progress.** This is pre-release: there is no v1 yet. The library, playback and USB export
 > drives work; DJ controller support is still being built. **DDJ-FLX10 support is only partly working**,
@@ -57,11 +61,16 @@ Apple Silicon ones, the launcher also needs `userpages`, to give Wine 4K pages.
 | `patches/wine/` | The Wine patch series (`series`), rebased to apply with zero fuzz. Originals are in `upstream/`. |
 | `system/` | udev rules and a modprobe config, installed as root by `system/install.sh`. |
 | `desktop/` | Desktop menu entry. |
+| `packaging/aur/` | Arch package (`boxrekord-git`). |
 | `tools/` | Windows-side diagnostics (USB drive detection, ML runtime, window list). Build with MinGW. |
 | `docs/devices.md` | Which controllers were tested, and the results. |
 | `docs/NOTES.md` | Everything learned so far: causes, measurements and fixes. |
 
 ## Quick start
+
+On x86_64 you can skip steps 1 and 2: download the `.tar.gz` from
+[Releases](https://github.com/gigeconomystudio/boxrekord/releases) and run
+`bin/rbproton-release install FILE.tar.gz`. These builds are automatic; rekordbox was not tested with each one.
 
 1. Install GE-Proton into `~/.local/share/Steam/compatibilitytools.d/` and the Wine build dependencies.
 2. Build the patched Proton:

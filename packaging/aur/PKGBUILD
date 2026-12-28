@@ -1,0 +1,66 @@
+# Maintainer: gigeconomystudio <368702741+gigeconomystudio@users.noreply.github.com>
+#
+# Installs the launcher, device rules and build scripts. It contains neither rekordbox nor Proton:
+# each user adds those afterwards, see boxrekord.install.
+pkgname=boxrekord-git
+pkgver=0.r0.g0000000
+pkgrel=1
+pkgdesc="Run rekordbox 7 (Windows DJ software) on Linux with a patched GE-Proton (Wine), for Omarchy and Hyprland"
+arch=('x86_64' 'aarch64')
+url="https://github.com/gigeconomystudio/boxrekord"
+license=('LGPL-2.1-or-later' 'MIT')
+# The second and third lines are what Proton itself needs when it runs without Steam.
+depends=('bash' 'curl' 'procps-ng' 'python'
+         'alsa-lib' 'fontconfig' 'freetype2' 'gnutls' 'libpulse' 'libusb' 'libx11' 'libxcomposite' 'libxcursor'
+         'libxext' 'libxi' 'libxinerama' 'libxkbcommon' 'libxrandr' 'systemd-libs' 'vulkan-icd-loader' 'wayland')
+depends_x86_64=('lib32-gcc-libs' 'lib32-glibc')  # Proton also starts 32-bit programs
+makedepends=('git')
+makedepends_x86_64=('mingw-w64-gcc')
+optdepends=('alsa-utils: test a DJ controller with rekordbox-decktest'
+            'mingw-w64-gcc: build the patched Proton yourself on x86_64'
+            'aurora-userpages: needed on Apple computers, which use 16K memory pages')
+provides=('boxrekord')
+conflicts=('boxrekord')
+install=boxrekord.install
+source=("git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd boxrekord
+  printf '0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+build() {
+  cd boxrekord
+  # Moves dialogs back that ended up off-screen. Arch Linux ARM has no compiler for Windows programs;
+  # without this tool only "rekordbox --unjam" is missing.
+  if command -v x86_64-w64-mingw32-gcc >/dev/null; then
+    x86_64-w64-mingw32-gcc -O2 -s -o tools/rbwincheck.exe tools/rbwincheck.c -luser32
+  fi
+}
+
+check() {
+  cd boxrekord
+  local f
+  for f in bin/*; do
+    case "$(head -n1 "$f")" in *bash) bash -n "$f" ;; esac
+  done
+  python -B tests/test_decktest.py
+}
+
+package() {
+  cd boxrekord
+  local share="$pkgdir/usr/share/boxrekord" f
+  install -d "$share" "$pkgdir/usr/bin"
+  cp -r --no-preserve=ownership bin patches "$share/"
+  if [[ -f tools/rbwincheck.exe ]]; then install -Dm644 tools/rbwincheck.exe -t "$share/tools"; fi
+  # The scripts find their other files next to the real file, so links are enough.
+  for f in rekordbox rekordbox-decktest rbproton-release build-rbproton build-rbproton-arm64; do
+    ln -s "/usr/share/boxrekord/bin/$f" "$pkgdir/usr/bin/$f"
+  done
+  install -Dm644 system/*.rules -t "$pkgdir/usr/lib/udev/rules.d"
+  install -Dm644 system/rekordbox-snd-seq-dummy.conf -t "$pkgdir/usr/lib/modprobe.d"
+  install -Dm644 desktop/rekordbox-proton.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 README.md docs/*.md -t "$pkgdir/usr/share/doc/$pkgname"
+  install -Dm644 LICENSE NOTICE -t "$pkgdir/usr/share/licenses/$pkgname"
+}
