@@ -4,7 +4,7 @@
 #0002-mmdevapi-exclusive-event-streams.patch
 #0003-winealsa-exclusive-audio.patch
 0004-winealsa-midi.patch
-#0005-winex11-popup-not-managed.patch
+0005-winex11-popup-not-managed.patch
 0006-mountmgr-removable-unknown-media.patch
 0007-mountmgr-storage-descriptor-truth.patch
 0008-setupapi-physical-device-object-name.patch
@@ -14,4 +14,5 @@
 0012-ntdll-storage-property-block-device.patch
 0013-wininet-no-write-after-close.patch
 0014-opengl32-split-multidraw.patch
+0015-winex11-clear-before-shaping.patch
 # after the series: splice-usbhcd.py rbw-usbhcd.c (PE half of 0010)

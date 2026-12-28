@@ -1,0 +1,53 @@
+DXVK: report an error when there is no memory for a picture or buffer
+
+The memory allocator returns null when Vulkan has no memory left. DxvkImage and
+DxvkBuffer used that without a check, so rekordbox disappeared (write to address
+8 in d3d9.dll) while tracks loaded. Now they throw, which D3D9 already turns
+into D3DERR_OUTOFVIDEOMEMORY for the application.
+
+diff --git a/src/dxvk/dxvk_buffer.cpp b/src/dxvk/dxvk_buffer.cpp
+index e5957288..4d5d23b3 100644
+--- a/src/dxvk/dxvk_buffer.cpp
++++ b/src/dxvk/dxvk_buffer.cpp
+@@ -31,7 +31,17 @@ namespace dxvk {
+     m_info.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+ 
+     // Create and assign actual buffer resource
+-    assignStorage(allocateStorage());
++    auto storage = allocateStorage();
++
++    // The allocator returns null when it runs out of memory. Report that to
++    // the caller, which can return an error to the application. The destructor
++    // does not run in this case, so remove the resource from the allocator.
++    if (unlikely(!storage)) {
++      m_allocator->unregisterResource(this);
++      throw DxvkError("Failed to allocate memory for buffer");
++    }
++
++    assignStorage(std::move(storage));
+   }
+ 
+ 
+diff --git a/src/dxvk/dxvk_image.cpp b/src/dxvk/dxvk_image.cpp
+index 588d2b8f..54514e5c 100644
+--- a/src/dxvk/dxvk_image.cpp
++++ b/src/dxvk/dxvk_image.cpp
+@@ -160,7 +160,17 @@ namespace dxvk {
+     m_globalLayout = (m_info.sharing.mode != DxvkSharedHandleMode::Import)
+       ? m_info.initialLayout : m_info.layout;
+ 
+-    assignStorage(allocateStorage());
++    auto storage = allocateStorage();
++
++    // The allocator returns null when it runs out of memory. Report that to
++    // the caller, which can return an error to the application. The destructor
++    // does not run in this case, so remove the resource from the allocator.
++    if (unlikely(!storage)) {
++      m_allocator->unregisterResource(this);
++      throw DxvkError("Failed to allocate memory for image");
++    }
++
++    assignStorage(std::move(storage));
+   }
+ 
+ 

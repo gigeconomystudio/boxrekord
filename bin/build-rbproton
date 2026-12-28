@@ -44,6 +44,9 @@ MARKERS=(
   "x86_64-unix/ntdll.so:RBW-STORAGE-BLOCK"
   "x86_64-windows/wininet.dll:RBW-ASYNC-READ"
   "x86_64-unix/opengl32.so:RBW-MULTIDRAW"
+  "x86_64-unix/winex11.so:RBW-POPUP"
+  "x86_64-unix/winex11.so:RBW-SHAPE"
+  "dxvk/x86_64-windows/d3d9.dll:Failed to allocate memory for image"
 )
 
 DOWNLOAD= FORCE= FUZZ=0 CHECK= TAG=
@@ -104,7 +107,7 @@ OUT="$CT/$TAG-rekordbox"
 
 # Build stamp: GE tag + exact patch content. If the installed build carries the same stamp, we're done.
 STAMP="$( { echo "$TAG fuzz=$FUZZ"; cd "$PATCHES"; grep -v '^#' series | xargs sha256sum; \
-            sha256sum rbw-usbhcd.c splice-usbhcd.py "$HERE/build-rbproton"; } | sha256sum | cut -c1-16)"
+            sha256sum rbw-usbhcd.c splice-usbhcd.py "$HERE/build-rbproton" "$HERE/build-dxvk-d3d9" ../dxvk/*.patch; } | sha256sum | cut -c1-16)"
 if [[ -z "$FORCE$CHECK" && -f "$OUT/rbproton-build.txt" ]] && grep -q "^stamp: $STAMP$" "$OUT/rbproton-build.txt"; then
   say "$OUT is already up to date (stamp $STAMP)"; exit 0
 fi
@@ -182,6 +185,10 @@ say "building (log: $CACHE/logs/$TAG-build.log)"
 make -C "$BLD" -j"$JOBS" $(printf 'dlls/%s/all ' "${MODULES[@]}") >"$CACHE/logs/$TAG-build.log" 2>&1 \
   || { grep -E 'error' "$CACHE/logs/$TAG-build.log" | head -20; die "build failed"; }
 
+DXVK_SHA="$(git -C "$SRC" ls-tree HEAD dxvk | awk '{print $3}')"
+D3D9="$(JOBS="$JOBS" RBPROTON_STRIP=x86_64-w64-mingw32-strip "$HERE/build-dxvk-d3d9" win64 "$SRC" "$DXVK_SHA" "$CACHE/dxvk/$TAG")" ||
+  die "DXVK build failed"
+
 # ---------------------------------------------------------------- 5. assemble GE-Proton<ver>-rekordbox
 STAGE="$CT/.$TAG-rekordbox.tmp"
 rm -rf "$STAGE"
@@ -200,6 +207,8 @@ for m in "${MODULES[@]}"; do
     if [[ -f "$so" ]]; then put "$so" "$LIB/x86_64-unix/$(basename "$so")" strip; fi
   done
 done
+
+put "$D3D9" "$LIB/dxvk/x86_64-windows/d3d9.dll" x86_64-w64-mingw32-strip
 
 # Distinct internal + display name, so Steam (if present) sees it as its own tool.
 sed -i -E "0,/^(\s*)\"[^\"]+\"(\s*\/\/ Internal name)/s//\1\"$TAG-rekordbox\"\2/; \

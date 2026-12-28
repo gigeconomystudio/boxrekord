@@ -38,13 +38,15 @@ Tested with rekordbox 7.2.20 on GE-Proton11-12:
   performance pads and Release FX work. Volume faders, crossfader, level meters and jog screens are not
   confirmed.
 - **DDJ-FLX4:** untested on the current build.
-- Patches 0002, 0003 and 0005 are not yet rebased onto the GE-Proton tree.
+- Patches 0002 and 0003 (sound delay) are not yet rebased onto the GE-Proton tree.
+- Rarely, rekordbox hangs at startup, seen when the processor is nearly full.
+- rekordbox uses about 4 GB of memory with two tracks loaded (measured on ARM64).
 - One idle thread busy-waits in DXVK's `WaitForVBlank` (harmless, but costs power).
 - STEMS is untested.
 
 ## ARM64 and Apple Silicon
 
-Tested with rekordbox 7.3.0 and GE-Proton11-19 on an M1 MacBook Air (Omarchy). Use the same steps as below,
+Tested with rekordbox 7.3.0 and GE-Proton11-20 on an M1 MacBook Air (Omarchy). Use the same steps as below,
 but build with `bin/build-rbproton-arm64`, which downloads what it needs. On kernels with 16K pages, such as
 Apple Silicon ones, the launcher also needs `userpages`, to give Wine 4K pages.
 

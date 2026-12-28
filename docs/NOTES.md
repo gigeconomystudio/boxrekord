@@ -211,7 +211,7 @@ One command per GE-Proton release. Cache in `~/.cache/rbproton-build/{src,build,
    hashes; rerun is a no-op when unchanged), then swap into `GE-Proton<ver>-rekordbox`. Refuses while
    rekordbox runs from it.
 Patches in `patches/wine/` are refreshed against the GE tree (zero fuzz); MrNorm's originals (Wine 11.16+
-context) are kept in `patches/wine/upstream/`. 0002/0003/0005 still need rebasing (commented in `series`).
+context) are kept in `patches/wine/upstream/`. 0002/0003 still need rebasing (commented in `series`).
 
 **0010 is two halves.** The patch is only the unix side (`wineusb.so`); the PE side (`\\.\HCDn` device
 objects + hub IOCTLs) is `rbw-usbhcd.c`, spliced in by MrNorm's `bin/splice-usbhcd.py`. The first hand build
@@ -285,6 +285,58 @@ Goal: an installable package others can use on Omarchy, kept current with each r
   as well (tested with zink). Mesa's main branch keeps a list of buffers instead and looks fixed.
 - **Workaround:** Wine's opengl32 sends the parts as single draws. Playing one track went from about +100 MB to +1 MB a minute.
 - `tests/mesa-multidraw-leak` shows the leak without Wine or rekordbox. Drop the patch once the fixed Mesa is common.
+
+### Freeze while dragging a track: focus fight, patch 0005 (2026-12-25)
+- Symptom: the picture that follows the pointer stays on the screen, the clock stops, clicks and closing do
+  nothing, the main thread is busy. Seen on GE-Proton 11-19 and 11-20, more often with a busy processor.
+- Cause: rekordbox activates that picture, so winex11 made it a managed window. It and the main window then
+  took the focus from each other (about 11000 X events in 4 s on Hyprland), and the release of the mouse
+  button was never handled.
+- Fix: patch 0005 never lets the window manager have a topmost, layered tool popup without a caption or system
+  menu, even when it is active. Dragging a track to a deck now also works without a Hyprland window rule.
+- Not the cause: Proton's `tabtip.exe`. A stack trace pointed to its UI Automation events, but it also froze
+  without tabtip.
+
+### Crash in DXVK's d3d9 while tracks load: patches/dxvk/0001 (2026-12-26)
+- Symptom: rekordbox disappears while tracks load. Seen twice on GE-Proton 11-20: write to address 8 in
+  `DxvkImage`'s constructor. The memory allocator returned null and DXVK used it without a check.
+- Fix: the constructor throws, D3D9 returns `D3DERR_OUTOFVIDEOMEMORY`, and rekordbox carries on.
+- Tested with DXVK builds that refuse memory for every Nth picture: unpatched crashes in the same way (N=20),
+  patched keeps playing (N=20 and N=5).
+- Why Vulkan had no memory isn't proven. Likely the computer was full: rekordbox takes 3.7 to 4 GB with the
+  two demo tracks loaded, and that did not grow over 25 s.
+- `bin/build-dxvk-d3d9` builds only `d3d9.dll`, from GE's DXVK commit with GE's own patches.
+
+### White strips on menu shadows: patch 0015 (2026-12-26)
+- rekordbox shows each shadow as a 1x1 window, enlarges it (Wine fills the new area with white) and draws it
+  about 0.1 s later. winex11 then cut the fully transparent rows out of the window's shape before drawing, so
+  the white in those rows was never cleared and Hyprland kept showing it.
+- Fix: draw first, then cut. A small test program with the same order showed 37 white shadows of 60 before.
+  After: 4 of 60, and those are the program's own (it doesn't paint all of a window). In rekordbox, 20 of 20
+  menus had no white strip. Clicks on the transparent part should still go through; not tested.
+
+### Open: hang at startup (2026-12-25)
+- Seen 3 times on 11-20 in about 80 starts, all three in tests that also dragged tracks right after startup.
+  16 starts without drags were fine, which is too few to say that dragging matters. In the one case that was
+  examined, the main thread waited forever in `NtWaitForAlertByThreadId`. No stack of the other threads yet.
+- Two of those 3 were not examined. They may have been the "Audio Driver" message still open: it blocks the
+  main window on purpose, can end up behind it, and the test script clicked too early (fixed 2026-12-26).
+
+### GE-Proton 11-20 check on ARM64 (2026-12-26)
+- With the full build: two decks play, 16 drags without a freeze, 8 menus without white strips, no access
+  violation in the log. The plan window, INFO window and the audio, plan and cloud preferences are drawn in
+  the right place and take clicks. Not checked: the sign-in page (needs signing out) and web pages.
+- Starting takes more memory than running: on a 16 GB Mac with other programs open, available memory fell
+  below 800 MB in one start.
+
+### Sound delay on ARM64, GE-Proton 11-20 (2026-12-26)
+- Pressing play with the mouse until sound arrives in a PipeWire null sink: medians of 59, 72, 87 and 88 ms
+  in four runs of up to 25 presses, single values 48 to 257 ms. This includes the pointer and rekordbox's own
+  reaction, not the speakers or the FLX10. rekordbox was set to 256 samples (5.8 ms) at 44.1 kHz.
+- rekordbox opens the sound device in shared mode with a 10 ms buffer; PipeWire runs it in blocks of 236
+  samples (5.4 ms). `PROTON_MMDEV_FAKE_EXCLUSIVE` only affects exclusive mode, so it does nothing here.
+- So the sound buffers are the smaller part of the delay, and 0002/0003 (exclusive mode) can't help while
+  rekordbox uses shared mode. Through the FLX10 it still has to be measured.
 
 ## Gotchas
 - Startup news popup (`rekordboxAgent` window, 560x346, frameless) has no close button; on Windows it hides

@@ -1,0 +1,27 @@
+winex11: clear transparent pixels before cutting them out of the window
+
+winex11 shapes a layered window so that its fully transparent pixels aren't part
+of it. If those pixels had another color before, nothing could clear them any
+more, and on Hyprland with Xwayland the old color stayed visible. rekordbox's
+menu shadows had white strips because of this.
+
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1871,6 +1871,17 @@
+ 
+             vis.depth = 1;
+             shape = create_pixmap_from_image( 0, &vis, shape_info, &bits, DIB_RGB_COLORS );
++            if (alpha_mask)
++            {
++                /* Nothing can be drawn outside of the shape, but Wayland compositors still show what the window
++                 * had there. Draw the transparent pixels before cutting them out. */
++                TRACE( "RBW-SHAPE clearing %s before shaping\n", wine_dbgstr_rect( dirty ) );
++                XShapeCombineMask( gdi_display, surface->window, ShapeBounding, 0, 0, None, ShapeSet );
++                if (!put_shm_image( ximage, &surface->image->shminfo, surface->window, surface->gc, &rect, dirty ))
++                    XPutImage( gdi_display, surface->window, surface->gc, ximage, dirty->left,
++                               dirty->top, rect.left + dirty->left, rect.top + dirty->top,
++                               dirty->right - dirty->left, dirty->bottom - dirty->top );
++            }
+             XShapeCombineMask( gdi_display, surface->window, ShapeBounding, surface->x_offset, surface->y_offset, shape, ShapeSet );
+             XFreePixmap( gdi_display, shape );
+         }

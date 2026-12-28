@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# build-dxvk-d3d9: DXVK's d3d9.dll as GE-Proton builds it, plus patches/dxvk. The two
+# build-rbproton scripts run this; you don't need to run it yourself.
+#
+# Usage: build-dxvk-d3d9 arm64x|win64 GE_SOURCE DXVK_COMMIT WORK_DIR     prints the path of the dll
+# Needs: git, glslang and a MinGW compiler for the target in PATH. Env: JOBS, RBPROTON_STRIP.
+set -euo pipefail
+
+KIND="$1" GE="$(readlink -f "$2")" SHA="$3" WORK="$(mkdir -p "$4"; readlink -f "$4")"
+PATCHES="$(readlink -f "$(dirname "$(readlink -f "$0")")/../patches/dxvk")"
+SRC="$WORK/dxvk" BLD="$WORK/dxvk-$KIND"
+say() { printf '\033[1m==> %s\033[0m\n' "$*" >&2; }
+die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+[[ "$KIND" == arm64x || "$KIND" == win64 ]] || die "unknown target '$KIND'"
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || die "no DXVK commit given"
+command -v glslang glslangValidator >/dev/null || die "glslang is missing"
+
+# Meson and Ninja: the system's, otherwise a private copy.
+if ! command -v meson >/dev/null || ! command -v ninja >/dev/null; then
+  [[ -x "$WORK/meson/bin/ninja" ]] || { say "getting Meson and Ninja"
+    python3 -m venv "$WORK/meson" && "$WORK/meson/bin/pip" -q install meson==1.13.1 ninja==1.13.2 >&2; }
+  export PATH="$WORK/meson/bin:$PATH"
+fi
+
+# GE's own DXVK patches, in the order of its patch script.
+prep="$GE/patches/protonprep-valve-staging.sh"
+mapfile -t ge_patches < <(sed -n '/^ *pushd dxvk$/,/^ *popd$/p' "$prep" | grep -v '^ *#' | grep -oE 'patches/dxvk/[^" ]+\.patch')
+((${#ge_patches[@]})) || die "can't find GE's DXVK patches in $prep"
+
+STAMP="$( { echo "$SHA"; cd "$GE"; sha256sum "${ge_patches[@]}"; cd "$PATCHES"; sha256sum -- *.patch; } | sha256sum | cut -c1-16)"
+if [[ "$(cat "$SRC/.rbproton-prepared" 2>/dev/null)" != "$STAMP" ]]; then
+  say "fetching DXVK ${SHA:0:12}"
+  rm -rf -- "$SRC" "$WORK"/dxvk-arm64x "$WORK"/dxvk-win64
+  git init -q "$SRC"
+  git -C "$SRC" remote add origin https://github.com/doitsujin/dxvk
+  git -C "$SRC" fetch -q --depth 1 origin "$SHA"
+  git -C "$SRC" -c advice.detachedHead=false checkout -q FETCH_HEAD
+  git -C "$SRC" submodule update -q --init --recursive --depth 1
+  for p in "${ge_patches[@]/#/$GE/}" "$PATCHES"/*.patch; do
+    patch -d "$SRC" -Np1 --no-backup-if-mismatch -s -i "$p" >&2 || die "${p##*/} does not apply to DXVK"
+  done
+  echo "$STAMP" >"$SRC/.rbproton-prepared"
+fi
+
+say "building DXVK's d3d9.dll (log: $WORK/dxvk-$KIND.log)"
+{ [[ -f "$BLD/build.ninja" ]] || meson setup --cross-file "$SRC/build-$KIND.txt" --buildtype release \
+    -Denable_d3d8=false -Denable_d3d10=false -Denable_d3d11=false -Denable_dxgi=false "$BLD" "$SRC"
+  ninja -C "$BLD" -j"${JOBS:-$(nproc)}" src/d3d9/d3d9.dll; } >"$WORK/dxvk-$KIND.log" 2>&1 ||
+  { grep -E 'error|ERROR' "$WORK/dxvk-$KIND.log" | head -n 20 >&2; die "DXVK build failed"; }
+"${RBPROTON_STRIP:-strip}" -o "$WORK/d3d9-$KIND.dll" "$BLD/src/d3d9/d3d9.dll"
+echo "$WORK/d3d9-$KIND.dll"
