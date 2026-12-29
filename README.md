@@ -35,8 +35,9 @@ Tested with rekordbox 7.2.20 on GE-Proton11-12:
 ## Known gaps
 
 - **DDJ-FLX10:** partly working. On ARM64, playback, master and headphone sound, the cue button, hot cues,
-  performance pads and Release FX work. Volume faders, crossfader, level meters and jog screens are not
-  confirmed.
+  performance pads, Release FX, volume faders and crossfader work. Jog screens need a fix that is not in
+  boxrekord yet, and the level meters are not confirmed. See [every control and its MIDI
+  signal](docs/devices/DDJ-FLX10-midi.md).
 - **DDJ-FLX4:** untested on the current build.
 - Patches 0002 and 0003 (sound delay) are not yet rebased onto the GE-Proton tree.
 - Rarely, rekordbox hangs at startup, seen when the processor is nearly full.
